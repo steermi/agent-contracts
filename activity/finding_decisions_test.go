@@ -327,8 +327,8 @@ func TestActorHuman(t *testing.T) {
 func TestCapabilitiesForFollowUp(t *testing.T) {
 	// Writes, and the Docs map: a follow-up answer lands in the run's shared
 	// session, so it never reads digests of pages other readers cannot see.
-	writes := []string{"docs_map", "find_doc_claims", "update_doc_page", "create_doc_page", "submit_activity_outputs", "submit_review_findings", "create_comment",
-		"update_work_item", "write_file", "batch_commit", "request_approval_action", "read_skill_file", "web_search", "web_fetch", "link_work_items"}
+	writes := append([]string{"update_doc_page", "create_doc_page", "submit_activity_outputs", "submit_review_findings", "create_comment",
+		"update_work_item", "write_file", "batch_commit", "request_approval_action", "read_skill_file", "web_search", "web_fetch", "link_work_items"}, personChatDocsTools...)
 	for _, subject := range []SubjectKind{SubjectDocPage, SubjectWorkItem, SubjectSession} {
 		for _, scope := range []string{"organization", "workspace", "team", "project"} {
 			caps := CapabilitiesForFollowUp(subject, scope)

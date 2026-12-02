@@ -5,7 +5,20 @@ All notable changes to this module are listed here. The format follows
 [semantic versioning](https://semver.org/) (0.x: minor versions may break the
 API).
 
-## 0.6.0 - unreleased
+## 0.7.0
+
+Additive, no API changes. Release order: service first, then the CLI. The
+CLI is unaffected: it reads runner capabilities only, which do not change.
+
+### Added
+
+- `CapabilitiesFor("", scope)` (the person's own Zoe chat) adds
+  `find_doc_passages` (passages of the published pages the person reads,
+  anywhere in the organization), beside `docs_map` and `find_doc_claims`.
+  Runs and follow-ups never get it. `capabilities.json` gains the name in
+  the conversation lists.
+
+## 0.6.0
 
 Release order: service first, then the CLI. Older CLIs keep working: they
 ignore `resolution` on a finding and the `resolve_finding` command, and the

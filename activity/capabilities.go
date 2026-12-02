@@ -5,6 +5,12 @@ type CapabilitySet map[string]bool
 
 func (s CapabilitySet) Allows(tool string) bool { return s[tool] }
 
+// personChatDocsTools read across every Docs area the person reads (page
+// digests, claims, passages), so only the person's own chat gets them: runs
+// see their pinned sources and follow-ups land in a shared session, so what
+// they write never carries text from pages their readers cannot read.
+var personChatDocsTools = []string{"docs_map", "find_doc_claims", "find_doc_passages"}
+
 func CapabilitiesFor(runner Runner, scope string) CapabilitySet {
 	s := CapabilitySet{}
 	if !AppliesTo(runner, scope) {
@@ -37,12 +43,9 @@ func CapabilitiesFor(runner Runner, scope string) CapabilitySet {
 		// Initiatives span teams: only the person's own chat reads them;
 		// delegated run credentials stay inside their run's scope.
 		s["get_initiative"] = true
-		// The Docs map (page digests and claims across every area the
-		// person reads) is for the person's own chat only: runs see their
-		// pinned sources, so what they write never carries text from pages
-		// their readers cannot read.
-		s["docs_map"] = true
-		s["find_doc_claims"] = true
+		for _, name := range personChatDocsTools {
+			s[name] = true
+		}
 	}
 	if runner == Answer || runner == Code {
 		s["submit_activity_outputs"] = true
