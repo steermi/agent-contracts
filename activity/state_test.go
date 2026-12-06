@@ -1,6 +1,7 @@
 package activity
 
 import (
+	"cmp"
 	"testing"
 	"time"
 
@@ -165,7 +166,7 @@ func TestSuccessorKinds(t *testing.T) {
 	owner := Actor{UserID: "owner", Role: "member"}
 	review := Run{Runner: Findings, State: Submitted, OwnerID: "owner", Version: 2, Recommendation: ChangesRequested,
 		Flow: &FlowRef{VersionID: "v", Node: "review", Hops: map[Outcome]FlowHop{OutcomeChangesRequested: {Node: "build", Runner: Code}}}}
-	spawn, err := review.Successor(owner, Command{Type: ApplyFixes, ExpectedVersion: 2})
+	spawn, err := single(review.Successor(owner, Command{Type: ApplyFixes, ExpectedVersion: 2}))
 	kind := spawn.Runner
 	require.NoError(t, err)
 	require.Equal(t, Code, kind)
@@ -227,4 +228,12 @@ func TestActorForBindsRunnerAndSkillSlug(t *testing.T) {
 	if got := base.For(Answer, nil); got.Runner != Answer || got.SkillSlug != "" {
 		t.Fatalf("nil skill must clear the slug: %+v", got)
 	}
+}
+
+// single is the one follow-up of a command that starts exactly one.
+func single(s []SuccessorRun, err error) (SuccessorRun, error) {
+	if err != nil || len(s) != 1 {
+		return SuccessorRun{}, cmp.Or(err, ErrConflict)
+	}
+	return s[0], nil
 }

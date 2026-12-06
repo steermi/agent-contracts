@@ -1,0 +1,392 @@
+{
+  "graph": {
+    "start": "plan",
+    "nodes": [
+      {
+        "key": "plan",
+        "type": "agent",
+        "name": "Plan",
+        "skill": "steermi:plan",
+        "requires": {}
+      },
+      {
+        "key": "quality",
+        "type": "loop",
+        "name": "Build and check",
+        "requires": {},
+        "body": [
+          "build",
+          "checks"
+        ],
+        "loop": {
+          "max_iterations": 3,
+          "stop_below": "high",
+          "advance": "auto"
+        }
+      },
+      {
+        "key": "build",
+        "type": "agent",
+        "name": "Build",
+        "skill": "steermi:build",
+        "requires": {}
+      },
+      {
+        "key": "checks",
+        "type": "group",
+        "name": "Checks",
+        "requires": {},
+        "body": [
+          "sec",
+          "deep",
+          "cr",
+          "notes"
+        ],
+        "group": {
+          "max_parallel": 2
+        }
+      },
+      {
+        "key": "sec",
+        "type": "agent",
+        "name": "Security review",
+        "skill": "sec",
+        "requires": {},
+        "location": "cloud"
+      },
+      {
+        "key": "deep",
+        "type": "agent",
+        "name": "Deep security review",
+        "skill": "deep",
+        "requires": {},
+        "after": "sec",
+        "when": {
+          "kind": "found",
+          "severity": "high"
+        }
+      },
+      {
+        "key": "cr",
+        "type": "agent",
+        "name": "Code review",
+        "skill": "cr",
+        "requires": {}
+      },
+      {
+        "key": "notes",
+        "type": "agent",
+        "name": "Release notes",
+        "skill": "notes",
+        "requires": {},
+        "optional": true,
+        "context": {
+          "inputs": "summary",
+          "siblings": "off"
+        }
+      },
+      {
+        "key": "in_review",
+        "type": "status",
+        "name": "In review",
+        "requires": {},
+        "status": {
+          "category": "in_review"
+        }
+      },
+      {
+        "key": "owner",
+        "type": "approval",
+        "name": "Needs a decision",
+        "requires": {}
+      },
+      {
+        "key": "end",
+        "type": "end",
+        "name": "End",
+        "requires": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "plan",
+        "to": "quality",
+        "on": "done",
+        "start": "ask"
+      },
+      {
+        "from": "build",
+        "to": "checks",
+        "on": "done"
+      },
+      {
+        "from": "checks",
+        "to": "build",
+        "on": "changes_requested"
+      },
+      {
+        "from": "checks",
+        "to": "in_review",
+        "on": "done"
+      },
+      {
+        "from": "checks",
+        "to": "owner",
+        "on": "failed"
+      },
+      {
+        "from": "quality",
+        "to": "owner",
+        "on": "exhausted"
+      },
+      {
+        "from": "in_review",
+        "to": "end",
+        "on": "done"
+      }
+    ]
+  },
+  "graph_digest": "a568c25e50458a45c7027652bd1ec513511018bb9fb649ed9dd9cc66e535d2a6",
+  "group_runner": "findings",
+  "hop_into": {
+    "node": "checks",
+    "name": "Checks",
+    "runner": "findings",
+    "auto": true,
+    "in_loop": true,
+    "group": {
+      "members": [
+        {
+          "node": "sec",
+          "name": "Security review",
+          "runner": "findings",
+          "in_loop": true,
+          "location_rule": "cloud"
+        },
+        {
+          "node": "deep",
+          "name": "Deep security review",
+          "runner": "findings",
+          "in_loop": true,
+          "after": "sec",
+          "when": {
+            "kind": "found",
+            "severity": "high"
+          }
+        },
+        {
+          "node": "cr",
+          "name": "Code review",
+          "runner": "findings",
+          "in_loop": true
+        },
+        {
+          "node": "notes",
+          "name": "Release notes",
+          "runner": "answer",
+          "in_loop": true,
+          "optional": true
+        }
+      ],
+      "lead": "sec",
+      "policy": {
+        "max_parallel": 2
+      }
+    }
+  },
+  "lead": "sec",
+  "lead_ref": {
+    "version_id": "v1",
+    "node": "sec",
+    "loop": {
+      "key": "quality",
+      "max_iterations": 3,
+      "stop_below": "high",
+      "advance": "auto",
+      "iteration": 1,
+      "exhausted": {
+        "stop": "owner",
+        "approval": true,
+        "stop_name": "Needs a decision"
+      },
+      "ledger": [
+        {
+          "iteration": 1,
+          "steps": [
+            {
+              "run_id": "build-1",
+              "node": "build",
+              "name": "Code",
+              "runner": "code"
+            }
+          ]
+        }
+      ]
+    },
+    "group": {
+      "node": "checks",
+      "name": "Checks",
+      "id": "build-1",
+      "members": [
+        {
+          "node": "sec",
+          "name": "Security review",
+          "runner": "findings",
+          "in_loop": true,
+          "location_rule": "cloud"
+        },
+        {
+          "node": "deep",
+          "name": "Deep security review",
+          "runner": "findings",
+          "in_loop": true,
+          "after": "sec",
+          "when": {
+            "kind": "found",
+            "severity": "high"
+          }
+        },
+        {
+          "node": "cr",
+          "name": "Code review",
+          "runner": "findings",
+          "in_loop": true
+        },
+        {
+          "node": "notes",
+          "name": "Release notes",
+          "runner": "answer",
+          "in_loop": true,
+          "optional": true
+        }
+      ],
+      "lead": "sec",
+      "policy": {
+        "max_parallel": 2
+      },
+      "exits": {
+        "changes_requested": {
+          "node": "build",
+          "name": "Build",
+          "runner": "code",
+          "auto": true,
+          "back": true,
+          "in_loop": true
+        },
+        "done": {
+          "statuses": [
+            {
+              "category": "in_review"
+            }
+          ],
+          "stop": "end"
+        },
+        "failed": {
+          "stop": "owner",
+          "approval": true,
+          "stop_name": "Needs a decision"
+        }
+      }
+    }
+  },
+  "member_ref": {
+    "version_id": "v1",
+    "node": "deep",
+    "loop": {
+      "key": "quality",
+      "max_iterations": 3,
+      "stop_below": "high",
+      "advance": "auto",
+      "iteration": 1,
+      "exhausted": {
+        "stop": "owner",
+        "approval": true,
+        "stop_name": "Needs a decision"
+      },
+      "ledger": [
+        {
+          "iteration": 1,
+          "steps": [
+            {
+              "run_id": "build-1",
+              "node": "build",
+              "name": "Code",
+              "runner": "code"
+            },
+            {
+              "run_id": "sec-1",
+              "node": "sec",
+              "name": "Findings",
+              "runner": "findings"
+            }
+          ]
+        }
+      ]
+    },
+    "group": {
+      "node": "checks",
+      "name": "Checks",
+      "id": "build-1",
+      "members": [
+        {
+          "node": "sec",
+          "name": "Security review",
+          "runner": "findings",
+          "in_loop": true,
+          "location_rule": "cloud"
+        },
+        {
+          "node": "deep",
+          "name": "Deep security review",
+          "runner": "findings",
+          "in_loop": true,
+          "after": "sec",
+          "when": {
+            "kind": "found",
+            "severity": "high"
+          }
+        },
+        {
+          "node": "cr",
+          "name": "Code review",
+          "runner": "findings",
+          "in_loop": true
+        },
+        {
+          "node": "notes",
+          "name": "Release notes",
+          "runner": "answer",
+          "in_loop": true,
+          "optional": true
+        }
+      ],
+      "lead": "sec",
+      "policy": {
+        "max_parallel": 2
+      },
+      "exits": {
+        "changes_requested": {
+          "node": "build",
+          "name": "Build",
+          "runner": "code",
+          "auto": true,
+          "back": true,
+          "in_loop": true
+        },
+        "done": {
+          "statuses": [
+            {
+              "category": "in_review"
+            }
+          ],
+          "stop": "end"
+        },
+        "failed": {
+          "stop": "owner",
+          "approval": true,
+          "stop_name": "Needs a decision"
+        }
+      }
+    }
+  }
+}

@@ -47,6 +47,11 @@ func CapabilitiesFor(runner Runner, scope string) CapabilitySet {
 			s[name] = true
 		}
 	}
+	if runner != "" {
+		// Runs read earlier steps of their flow in full (flow_context's
+		// "more"); the host admits only their own ancestors.
+		s[ReadStepResultTool] = true
+	}
 	if runner == Answer || runner == Code {
 		s["submit_activity_outputs"] = true
 	}
@@ -74,7 +79,7 @@ func CapabilitiesForDocPage(runner Runner) CapabilitySet {
 	if runner != Answer && runner != Findings {
 		return s
 	}
-	for _, name := range []string{"get_doc_page", "get_doc_area", "web_search", "web_fetch", "ask_questions", "manage_todo_list", "read_skill_file", "report_instruction_conflict"} {
+	for _, name := range []string{"get_doc_page", "get_doc_area", "web_search", "web_fetch", "ask_questions", "manage_todo_list", "read_skill_file", "report_instruction_conflict", ReadStepResultTool} {
 		s[name] = true
 	}
 	if runner == Answer {

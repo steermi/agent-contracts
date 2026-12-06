@@ -107,6 +107,13 @@ func (r Run) choiceGuard(a Actor, c Command) error {
 		if r.IsDocPage() && c.Location != Cloud {
 			return ErrValidation
 		}
+		// The members of a group run where their own hops are pinned (at
+		// most one is local): one choice cannot place them all.
+		if c.Type == Next {
+			if hop, _, ok := r.FlowNext(); ok && hop.Group != nil {
+				return ErrValidation
+			}
+		}
 	}
 	if c.StepMode != "" {
 		if c.Type != SetStepMode && c.Type != Confirm && c.Type != Next || !c.StepMode.Valid() {
@@ -143,8 +150,12 @@ func (r Run) CanChooseLocation(a Actor) bool {
 // the person's change request the follow-up works from (Request.Feedback;
 // nil without one): a Refine reason, or the reason of the "changes
 // requested" decision at an approval node that chose the hop Next follows,
-// whatever the follow-up's runner. Hosts request the successor with all of
-// it, and NewRun takes it as given.
+// whatever the follow-up's runner. Start: the follow-up starts at once
+// (Request.Start): an automatic hop (PurposeFlow, which the guard admits
+// only on AutoHop), or a member of a group execution placed in the cloud
+// (a member placed on the developer's machine waits for them, whoever
+// started it). Hosts request the successor with all of it, and NewRun
+// takes it as given.
 type SuccessorRun struct {
 	Runner         Runner
 	Location       Location
@@ -155,6 +166,20 @@ type SuccessorRun struct {
 	// link for Retry and Refine (the same step again applies the same
 	// check's findings), "" for Next and ApplyFixes.
 	LinkedFromID string
+	// Node is the flow node the follow-up is placed on: the run's own for
+	// Retry and Refine, the hop's step for Next and ApplyFixes, a lane
+	// head's member for a hop into a group; "" off a flow. Hosts place it
+	// with flow.Resolved.RefVia, which also pins the group execution a
+	// member joins (GroupRef.ID).
+	Node  string
+	Start bool
+}
+
+// member is s as a follow-up that joins a group execution: it starts at
+// once in the cloud and waits for its developer on the machine.
+func (s SuccessorRun) member() SuccessorRun {
+	s.Start = s.Location == Cloud
+	return s
 }
 
 // Feedback is a person's change request a run works from: what they asked
@@ -192,7 +217,7 @@ func (f Feedback) cleaned() (*Feedback, error) {
 }
 
 func (r Run) successorRun(a Actor, c Command, runner Runner, hop FlowHop) SuccessorRun {
-	out := SuccessorRun{Runner: runner, Location: r.Location, StepMode: r.StepMode, Feedback: r.successorFeedback(a, c)}
+	out := SuccessorRun{Runner: runner, Location: r.Location, StepMode: r.StepMode, Feedback: r.successorFeedback(a, c), Start: a.Purpose == PurposeFlow}
 	if c.Type == Retry || c.Type == Refine {
 		out.LinkedFromID = r.LinkedFromID
 	}

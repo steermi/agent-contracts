@@ -69,12 +69,12 @@ go test ./activity -run Example -v
 
 | Package | What it holds |
 |---|---|
-| [`activity`](activity) | Runners, capability allowlists, the run state machine (`Run.Apply`), evidence digests and board rules. |
+| [`activity`](activity) | Runners, capability allowlists, the run state machine (`Run.Apply`), evidence digests and board rules, the step context (`<flow_context>`, handoffs) and parallel groups (progress and the join run). |
 | [`skill`](skill) | Skills as folders with a `SKILL.md` (Agent Skills format): parsing, zip import and export, validation, capability narrowing. |
 | [`skill/builtin`](skill/builtin) | The built-in skills, embedded. Their text is the prompt of a run. |
 | [`skill/inputs`](skill/inputs) | The start form a skill can ship (`inputs.schema.json`, a closed JSON Schema subset). |
 | [`skill/board`](skill/board) | The board definition for skills that hand back a board (`board.yaml`). |
-| [`flow`](flow) | Delivery flows: graphs of agent steps, quality loops and approvals, with validation. |
+| [`flow`](flow) | Delivery flows: graphs of agent steps, quality loops, parallel groups and approvals, with validation and configurable limits. |
 | [`hint`](hint) | Suggests a model tier and effort for a run. It never names a model. |
 | [`locallaunch`](locallaunch) | Launch IDs, device secrets, PKCE (S256) and launch branch names. |
 

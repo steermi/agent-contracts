@@ -5,6 +5,296 @@ All notable changes to this module are listed here. The format follows
 [semantic versioning](https://semver.org/) (0.x: minor versions may break the
 API).
 
+## 0.8.0
+
+Parallel flow groups, the step context (`<flow_context>`, step results and
+verdicts on upstream findings) and configurable flow limits. Breaking: see
+"Changed (breaking)". Release order: this module, then the service, then the
+CLI (the CLI uses `read_step_result`, new here). New compat fixtures:
+`flow_context.json`, `flow_groups.json`, `group_runtime.json` and
+`group_lifecycle.json`.
+
+### Added
+
+- Commands `StopGroup` (`stop_group`) and `ResumeGroup` (`resume_group`),
+  both public. `GroupState.Check(actor, run, type, facts)` is the one rule
+  for them (and refuses `Retry`/`Refine` in a stopped execution);
+  `GroupState.AllowedCommands` renders a run's controls from it. A stop is
+  applied to every open member (`GroupState.Open`): `Apply(StopGroup)`
+  cancels the member and sets `Run.GroupStoppedBy` (`group_stopped_by`);
+  `GroupStateOf` reads a stopped execution (`StoppedBy`): no member is
+  ready, members that never started are skipped (`SkipStopped`) and it
+  joins as failed (`Join.StoppedBy`, `stopped_by`) once the started
+  members finished. `ResumeGroup` changes no run (the host starts the
+  ready members) and needs `HostFacts.GroupStalled`.
+- `ActedOn(runs, join)`: a join run is acted on once any run follows it
+  (any state) or a person decided on it; `GroupExecution` sets
+  `GroupState.JoinActed`. An acted-on join stays (`Rejoin` is false), and
+  its members are fenced: `MemberSuperseded(runs, run)` for the host's
+  superseded fact, and `GroupState.Check` refuses `Retry`, `Refine`,
+  `DismissFinding` and `ResolveFinding` on a member with `ErrStale`.
+- `GroupState.Ceiling(run)`: a member's spend ceiling, the chain's
+  `MaxCost` less the execution's spend (entering run plus every member),
+  split across the members still to run, so parallel members share one
+  budget.
+- A member created at the round or budget limit (`Waiting`,
+  `BlockerRepairLimit`) fails for its group instead of holding it open.
+- Validation issue `group_optional_order`: a required member may follow an
+  optional one only with `when: always` (optional members never fail the
+  group).
+- `flow.Limits` (`MaxNodes`, `MaxGroupMembers`, `MaxLoopBody`,
+  `MaxLoopIterations`) on `flow.Options`, with `flow.DefaultLimits`
+  (40 / 10 / 4 / 6), `flow.CeilingLimits` (128 / 32 / 8 / 12) and
+  `Limits.Effective()` (zero uses the default; every field is capped at the
+  ceiling). Validation reads the effective limits instead of fixed constants.
+- Step context (`activity/context.go`): `FlowContext`, `ContextFor(run,
+  ContextInput)` (pure; position, inputs, path, loop ledger from round 1,
+  people's decisions, siblings' scope, `more`), `ContextSettings`
+  (`inputs: full|summary`, `path: summary|none`, `siblings: on|off`) with
+  `DefaultContextSettings` per runner (code and findings: full inputs;
+  answer: summaries), budgets (`MaxContextInputsBytes` 24 KB,
+  `MaxContextPathBytes` 4 KB, `MaxContextSiblingsBytes` 2 KB,
+  `MaxContextDecisionsBytes` 4 KB, `MaxFlowContextBytes` 64 KB) with
+  `ContextOmitted` counts, and `RenderFlowContext` (the `<flow_context>`
+  data block). `ContextInput.Ancestors` are the run's predecessors as
+  the host walked them (nearest first); `CausalChain(run, ancestors)`
+  keeps the causal path (earlier attempts of a step left out) and
+  `UpstreamOf(run, ancestors)` the findings the run was handed (what its
+  verdicts may name). After a group the input is its join run
+  (`FlowContext.Joined`, `JoinedInput`); ledger steps of runs already in
+  the inputs are left out (code steps kept). `GroupPosition` and `Sibling`
+  place a step in a group.
+- `skill.ContextKey` (`steermi-context`, optional, comma separated) and
+  `Skill.Context()`: the step context a skill asks for, with tokens
+  `inputs-full|inputs-summary`, `path-summary|path-none`,
+  `siblings-on|siblings-off` (`activity.ParseContextTokens`). Unknown
+  tokens are ignored (`path-full` among them: the path is only ever a
+  summary or left out); of two tokens for one section the last wins.
+  `ContextSettings.Over(base)` lays one setting on another. Precedence:
+  runner default < skill front matter < the flow node's `context`
+  (`node.Over(skill).For(runner)`).
+- `LoopLedgerRule`: the loop ledger's dead-end rule ("An approach listed
+  under an earlier round with the same red is a dead end: do not repeat it,
+  or say why yours differs."), added by `RenderFlowContext` to the block's
+  framing whenever `FlowContext.Loop` is not empty (hosts used to send it
+  next to their own ledger block).
+- `Handoff` and `HandoffOf(run, name)`: what a step leaves for later steps;
+  `Handoff.Part` cuts it to `findings|summary|outputs|all`.
+- `RenderStepResult(Handoff)`: the `<step_result>` data block a
+  `read_step_result` call returns, framed as task data and bounded like a
+  flow context's inputs (`MaxContextInputsBytes`: lowest-severity findings
+  first, counted in `findings_omitted`, then long texts, then verdicts,
+  decisions and outputs from the end). Every host transport returns it
+  verbatim.
+- `ValidateHandoff(note, verdicts, findings)`: the hand-off checks a host
+  boundary can make without the run (note bounds, verdict kind, id,
+  reason and distinctness, refined verdicts matched by superseding
+  findings, `MaxSupersedes`); `Run.Apply` checks again against the run's
+  upstream findings.
+- `Run.HandoffNote` / `Command.HandoffNote` (`handoff_note`, ≤
+  `MaxHandoffNoteRunes` 1000) on `submit` and `findings`.
+- Verdicts on upstream findings: `FindingVerdict{finding_id, verdict:
+  confirmed|dismissed|refined, reason}` on `findings` submissions
+  (`Command.Verdicts`, stored as `Run.Verdicts`). `dismissed` needs a reason
+  (≤ 600 runes); `refined` needs a new finding whose `supersedes` names it,
+  and every `supersedes` id needs a `refined` verdict. Verdicts may name
+  only `HostFacts.UpstreamFindingIDs` (`Command.Facts`), which the host
+  sets (nil refuses every verdict). `LaneFindings(chain) (kept []Finding, dismissed
+  []DismissedFinding)` applies them along a lane: dismissed findings move to
+  `dismissed` with the reason and the dismissing run; refined ones are
+  replaced; findings are deduped by fingerprint. A new finding whose id is
+  taken in the lane, was dropped by its own run, or exceeds
+  `MaxFindingIDBytes` is renamed `<run id>/<id>` (a `lane-<hash>` id when
+  that would exceed the bound). A lane parent's input handoff in
+  `ContextFor` shows the lane's findings without its own verdicts.
+- `Finding.Fingerprint` (`FindingFingerprint`: severity, location and
+  wording; always computed on submission, a submitted value is
+  overwritten) and `Finding.Supersedes`.
+- Capability `read_step_result` (`ReadStepResultTool`) for every run runner
+  (`CapabilitiesFor` answer/code/findings and `CapabilitiesForDocPage`),
+  with `ReadStepResultInput` (`step` or `run_id`, optional `part`) and
+  `ReadStepResultSchema`. It is an essential skill tool: `allowed-tools`
+  narrowing keeps it for runs (it is never added where the base lacks it).
+- `testdata/compat/flow_context.json`.
+- Flow groups (`flow.NodeGroup`): a block whose agent steps (members, its
+  `body`) run at the same time in lanes and join into one result. Group
+  settings `Node.Group` (`activity.GroupPolicy{max_parallel, rerun}`;
+  `max_parallel` 1..members, 0 = every member; `rerun` is `all` only).
+  Members carry `optional`, `after` (the member of the same group they
+  follow) and `when` (`activity.When{kind: done|found|clean|always,
+  severity}`, nil = done). Validation: 1..`Limits.MaxGroupMembers` agent
+  members, each in one group and in no loop of its own; at least one
+  required member; at most one code member and one local member; a findings
+  member next to a code member runs after it in its lane; lanes are acyclic
+  chains inside the group; `when` only on a member that follows another,
+  `found` (with a severity) and `clean` only after a findings member;
+  members have no edges, no triggers and are never the start. A group is
+  one loop body entry (it may be the entry; the back edge then targets
+  the group), cannot hold groups or loops, and collapses like a loop in
+  the cycle check. Group outcomes: `done`, `failed` and `changes_requested`
+  when a findings member or a code member requiring acceptance can send it
+  back.
+- `Node.Context` (`activity.ContextSettings`, agent steps only).
+- Required blocks are locked like required steps: a required loop or group
+  from the inherited flow (`Options.Parent`) keeps its body (same steps,
+  same order), a required group keeps its settings, and each of its
+  members keeps its type, skill, `after`, `when` and `optional`.
+- `flow.Graph.GroupOf`, `flow.Resolved.Lead` (the code member when it
+  heads a lane, else the first lane head in body order: a lane head always
+  runs, so the join run always has a run to take its place from; the
+  group's revision still comes from the code member wherever it sits).
+  A group resolves to its lead's runner. `Graph.LoopOf` of a
+  member returns its group's loop; `Resolved.FirstOf` skips members.
+- `activity.FlowHop.Group` (`GroupHop{members []MemberHop, lead, policy}`;
+  `MemberHop` = the member's `FlowHop` plus `after`, `when`, `optional`):
+  `Resolved.Hop` into a group, directly or as a loop's first entry, names
+  the group (runner = lead's) and pins its members.
+- `activity.FlowRef.Group` (`GroupRef{node, name, id, members, lead,
+  policy, exits}`) on every member's ref; `id` is the id of the run that
+  entered the group (kept by later lane members, retries and
+  refinements). Members pin no hops of their own; `exits` are the group's
+  outcome hops, which its join run follows. `FlowRef.IsMember`,
+  `FlowRef.IsJoin`. Members carry
+  their group's loop state; a lane head of a group that is its loop's first
+  entry starts the next round. `FlowRef.MapHops` also maps member hops
+  and exits.
+  Non-group flows keep their JSON and digests (every new field is
+  omitted when empty); `testdata/compat/flow_groups.json`.
+- Group runtime (`activity/group_runtime.go`): `GroupStateOf(entered,
+  runs, ref GroupRef) GroupState`, pure. `entered` is the run that entered
+  the group (its id is `GroupRef.ID`; `GroupState.Ref` is the pinned group
+  with that id), `runs` any runs of the subject (those of the execution
+  count: a member's latest attempt is its current one, the latest join run
+  not cancelled is `Joined`). `GroupExecution(runs, id)` finds an
+  execution among a subject's runs (entering run, members oldest first,
+  the group a member pinned). `CheckGroup(runs, actor, run, type, facts)`
+  is `GroupState.Check` of the run's execution (nil outside one): hosts
+  call it under their lock for every command on a run.
+  `GroupState.Stalled(facts)` (the host's `GroupStalled` while members are
+  ready, neither joined nor stopped) is the one stall rule for
+  `ResumeGroup` and views; `GroupState.Lanes()` and `MemberResult(member)`
+  render a group; `GroupState.Basis()` digests its member runs at their
+  versions. Lanes: heads start at once;
+  a follower waits for the member it follows to finish (skipped counts as
+  finished), then starts when its `when` holds (`always` in any case, a
+  skipped parent included; `found`/`clean` read the lane's final findings,
+  `LaneFindings`), else it is skipped; a skip or a failure skips the rest
+  of the lane up to the next `always`. `Policy.MaxParallel` bounds ready
+  plus working members. Optional members never fail or block the group. A
+  code member has no failed-check round of its own inside a group: a
+  failed required check fails the member (pending checks keep it working).
+  Every member's state (`MemberState`: its runs and current attempt,
+  `LaneHead`, `Ready`/`Waiting` (no free `MaxParallel` slot), `Skipped`
+  with a `SkipReason` (`condition`, `lane_failed`, `after_skipped`),
+  `Finished`, `Outcome`, `Cost`), `Complete`, `StoppedBy`,
+  `GroupState.Ready()`, `Predecessor(node)` (the run a member starts
+  after), `Currents()`, `Open()`. `GroupHop.Lane(node)` is the one walk
+  along a lane (`LaneHead`), bounded on a pinned hop that closes a cycle.
+  `Run.Finished()` and `FinishedStates` (submitted or terminal). A
+  member's cost never goes below zero.
+- The join run: `NewJoin(id, state, previous)` creates a complete
+  execution's join run, a submitted run on the group node following the
+  entering run (`PredecessorID`), with `GroupHop.JoinRunner` (findings
+  when a member reviews, else code when one changes code, else answer),
+  named after the group (`SkillName`), no capabilities, and the lead's
+  owner, subject, inputs, location, step mode, policy and loop state. Its
+  `Hops` are the group's exits; its `Findings` the union of every lane's
+  final findings (deduped by fingerprint, colliding ids renamed, each with
+  `Finding.Sources`; `Finding.Advisory` when no required lane holds it:
+  an advisory finding never blocks); its `Outputs` the revision (the code
+  member's, else the entering run's) with its `Checks`; its `Cost` the
+  entering run's plus every attempt's spend; `Run.Join` (`join`:
+  `Join{outcome, members, dismissed, answers}`) the rest: outcome `failed`
+  when a required member failed or was skipped after a failure,
+  `changes_requested` when a required lane's final findings hold one at or
+  above the loop's bar or a required non-findings member was sent back,
+  else `done` (a lane is a path from a lane head to a member nobody
+  follows, required when a required member on it ran, every member's
+  verdicts applied, an optional follower's dismissals included);
+  `GroupMember{node, runner, run_id, outcome, skipped, optional, cost}`;
+  lane dismissals (`DismissedFinding`; a finding another lane kept is only
+  kept); one `Handoff` per answer member. `Outcome()` of a join run is
+  its group's. `previous` carries people's notes over to a replacement;
+  `GroupState.Rejoin(join)` says when a host replaces it: a member run's
+  version moved since it joined (`Join.Basis`, `basis`) and nobody decided
+  on it.
+- Group placement: `GroupState.MemberSuccessor(member)` places a ready
+  member after the run it follows (its pinned location else the
+  predecessor's, the entry's step mode, a lane head's feedback);
+  `PlaceMembers(runs, requests)` keeps at most one member of an execution
+  on the developer's machine (a later local member request moves to the
+  cloud and starts at once; a retry of the local member stays; a failed or
+  cancelled one frees it). Hosts apply it under their lock before
+  `NewRun`.
+- `SuccessorRun.Node` (the node the follow-up is placed on; the
+  execution a member joins is pinned by `flow.Resolved.RefVia` alone) and
+  `SuccessorRun.Start` → `Request.Start` (`json:"-"`): the follow-up starts
+  `ready` (an automatic hop, or a member of a group placed in the cloud,
+  whoever started it; a local member waits for its developer).
+- `testdata/compat/group_runtime.json`.
+- `HostFacts.GroupStalled`; `HostFacts.UpstreamFindingIDs` (the findings
+  a submission was handed; host facts no longer sit on `Command`).
+- `flow.Issue.Code` (`code`, `IssueCode`): the group rules name themselves
+  (`group_size`, `group_policy`, `group_member_kind`, `group_member_twice`,
+  `group_required`, `group_code`, `group_local`, `group_lane_cycle`,
+  `group_review_order`, `group_after_self`, `group_after_unknown`,
+  `group_when_without_after`, `group_when_severity`,
+  `group_when_not_review`, `group_outside`, `group_triggers`,
+  `group_and_loop`) so clients word them; other issues carry none.
+
+### Changed (breaking)
+
+- Stop conditions (`loop`) on a node that is not a loop are reported on
+  field `loop` ("only loops have stop conditions"), no longer `body`.
+- A narrower scope can no longer change the body of a required loop (it
+  could before: only type and skill were locked).
+- The command constant `activity.Handoff` is renamed `activity.HandoffRun`
+  (the name now belongs to the step handoff type); its wire value stays
+  `handoff`.
+- Submitted findings carry `fingerprint`, so evidence digests of new
+  findings submissions differ from 0.7.0 (stored runs keep their digests).
+  `EvidenceDigest` covers `Run.Verdicts` when present (unchanged without).
+  `capabilities.json`, `doc_page.json`, `dismiss_finding.json` and
+  `resolve_finding.json` change accordingly.
+- `Run.Successor` returns `[]SuccessorRun`: a hop into a group starts one
+  follow-up per lane head ready at entry (body order, bounded by
+  `max_parallel`), each with its member's `Node`; every other command
+  returns exactly one. A hop that starts no step is refused
+  (`ErrValidation`) instead of returning a follow-up without a runner. A location choice on `Next` into a
+  group is refused (`ErrValidation`; `CanChooseLocation` is false there):
+  members run where their hops are pinned. `Run.SuccessorNode(Next)` names
+  the group node for a hop into a group; hosts place members from
+  `SuccessorRun.Node`.
+- Group members follow no hop of their own: `FlowNext`, `AutoHop`,
+  `NextRunner` and `ApplyFixes` give nothing for a member (a code member
+  with failed checks no longer repeats itself). The group's join run
+  follows its outcome like any run: the loop's stops read its cost, its
+  findings and (with a code member) its revision, `LoopStepOf` and
+  `RefVia` read it like any step, it may apply fixes whatever its runner,
+  and its `OpenDecisions` are its own findings (answered on it). `AutoHop`
+  into a group needs every ready lane head pinned to the cloud.
+- `EvidenceDigest` of a join run also covers its group record (outcome,
+  lane dismissals without people's notes, members' runs and outcomes);
+  every other digest is unchanged.
+- `FollowedBy(runs, run)`: an open run follows it by `predecessor_id`
+  (the host's superseded fence).
+- `NewRun` starts a follow-up `ready` only on `Request.Start`
+  (`SuccessorRun.Start`); a `PurposeFlow` actor alone no longer does.
+  Hosts pass the placement's `Start` on.
+- `flow.Resolved.RefVia` pins a member's execution in one rule: after a
+  member of the same group, that member's execution; after any other run
+  (a lane head, a later member whose lane never ran, the group's join run
+  entering it again), that run's id.
+- `LoopPolicy` treats an advisory finding as not blocking; a submission
+  never carries `sources` or `advisory`.
+- `flow`'s validation helpers take one issue adder with an optional code.
+  `Limits` and the issue codes live in `flow/limits.go` and
+  `flow/issues.go` (no API change).
+- The default flow size limit rises from 16 to 40 nodes (`flow.MaxNodes` is
+  now 40 and equals `DefaultLimits.MaxNodes`). `MaxLoopBody` and
+  `MaxLoopIterations` keep their values (4, 6) and stay exported as the
+  defaults; validation no longer reads them directly.
+
 ## 0.7.0
 
 Additive, no API changes. Release order: service first, then the CLI. The

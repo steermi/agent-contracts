@@ -5,6 +5,7 @@
     "get_doc_page",
     "manage_todo_list",
     "read_skill_file",
+    "read_step_result",
     "report_instruction_conflict",
     "submit_review_findings",
     "web_fetch",
@@ -38,7 +39,7 @@
   },
   "default_flow_digest": "28ea290995b3aa2560c9a48f05640a5c188e02af076e112df7b9586e063609ee",
   "default_flow_version": "system:doc:1",
-  "evidence_digest": "37b372b74fedbeccfa9c47d832e0d30c231f95bf2f655e21d65e243d4a8d2a75",
+  "evidence_digest": "088b87b89d052bb70bc0fbfb10e1e0602df4db97992d38d5e72a5ceb92bfe024",
   "run": {
     "subject": {
       "kind": "doc_page",
@@ -95,7 +96,8 @@
         "suggestion": {
           "action": "mark_superseded",
           "rationale": "The runbook is newer"
-        }
+        },
+        "fingerprint": "d883054f63bd9438201326cff97369be38e4b0e30518cc2c0db6dbced47aae21"
       }
     ],
     "recommendation": "changes_requested",

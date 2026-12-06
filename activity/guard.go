@@ -29,7 +29,7 @@ func (r Run) stateGuard(a Actor, t CommandType, f HostFacts) error {
 	}
 	// Docs page runs are cloud only: nothing moves them to, or waits for, a
 	// local agent. ResumeCloud stays: it resumes a blocked run in the cloud.
-	if r.IsDocPage() && (t == TakeLocal || t == Handoff) {
+	if r.IsDocPage() && (t == TakeLocal || t == HandoffRun) {
 		return ErrForbidden
 	}
 	manager := owner || a.manager()
@@ -44,7 +44,7 @@ func (r Run) stateGuard(a Actor, t CommandType, f HostFacts) error {
 		if r.State != Suggested && (r.State != Waiting || r.Blocker.Resumable()) {
 			return ErrConflict
 		}
-	case Start, Clarify, Handoff:
+	case Start, Clarify, HandoffRun:
 		if !owner {
 			return ErrForbidden
 		}
@@ -76,6 +76,15 @@ func (r Run) stateGuard(a Actor, t CommandType, f HostFacts) error {
 		}
 		// A current submission awaits a decision; only a stale one is withdrawn.
 		if r.Terminal() || r.State == Submitted && r.Blocker == "" {
+			return ErrConflict
+		}
+	case StopGroup:
+		// A person stops an open member of a group (GroupState.Check
+		// decides for the whole execution).
+		if !manager || !a.Human() {
+			return ErrForbidden
+		}
+		if !r.Flow.IsMember() || r.Terminal() || r.State == Submitted && r.Blocker == "" {
 			return ErrConflict
 		}
 	case Submit, SubmitFindings:
@@ -114,7 +123,8 @@ func (r Run) stateGuard(a Actor, t CommandType, f HostFacts) error {
 		if r.Blocker != "" {
 			return ErrStale
 		}
-		if (r.Runner != Answer && r.Runner != Code) || (r.State != Submitted && r.State != Completed) || len(r.Outputs) == 0 {
+		// A join run is refined through its members.
+		if (r.Runner != Answer && r.Runner != Code) || (r.State != Submitted && r.State != Completed) || len(r.Outputs) == 0 || r.Flow.IsJoin() {
 			return ErrConflict
 		}
 	case Next, ApplyFixes:

@@ -100,7 +100,7 @@ func runningDocPage(t *testing.T, runner Runner) (Run, Actor) {
 func TestDocPageRunStaysInTheCloud(t *testing.T) {
 	r, owner := runningDocPage(t, Answer)
 	assert.ErrorIs(t, r.Apply(owner, Command{Type: TakeLocal, ExpectedVersion: r.Version}), ErrForbidden)
-	assert.ErrorIs(t, r.Apply(owner, Command{Type: Handoff, ExpectedVersion: r.Version}), ErrForbidden, "handoff waits for a local resume")
+	assert.ErrorIs(t, r.Apply(owner, Command{Type: HandoffRun, ExpectedVersion: r.Version}), ErrForbidden, "handoff waits for a local resume")
 	coordinator := Actor{OrgID: "org", UserID: "system", Purpose: PurposeCoordinator}
 	require.NoError(t, r.Apply(coordinator, Command{Type: Interrupt, ExpectedVersion: r.Version, Blocker: BlockerOrgBudget}))
 	assert.NotContains(t, r.AllowedCommands(owner, HostFacts{}), TakeLocal)
@@ -115,7 +115,7 @@ func TestDocPageRunSubmitsAndSpawnsSuccessors(t *testing.T) {
 	page := OutputRef{Kind: RefDocs, ResourceID: "page-1", AreaID: "area-1", Revision: "4", Hash: strings.Repeat("a", 64)}
 	require.NoError(t, r.Apply(owner, Command{Type: Submit, ExpectedVersion: r.Version, Outputs: []OutputRef{page}}))
 	assert.Equal(t, Submitted, r.State)
-	spawn, err := r.Successor(owner, Command{Type: Refine, ExpectedVersion: r.Version, Reason: "Shorter"})
+	spawn, err := single(r.Successor(owner, Command{Type: Refine, ExpectedVersion: r.Version, Reason: "Shorter"}))
 	runner := spawn.Runner
 	require.NoError(t, err)
 	assert.Equal(t, Answer, runner)

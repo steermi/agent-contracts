@@ -25,21 +25,6 @@ import (
 	"github.com/steermi/agent-contracts/skill/builtin"
 )
 
-// Limits keep flows readable as a diagram.
-const (
-	MaxNodes           = 16
-	MaxTriggersPerNode = 8
-	MaxRequiredChecks  = 10
-	MaxLoopBody        = 4
-	MaxLoopIterations  = 6
-	DefaultIterations  = 3
-	DefaultStallRounds = 2
-	maxNameLength      = 80
-	// MaxNoteLength bounds an approval node's note (characters).
-	MaxNoteLength  = 500
-	maxCheckLength = 100
-)
-
 // Trigger modes, as for board rules.
 const (
 	ModeOff  = "off"
@@ -59,6 +44,10 @@ const (
 	NodeAgent NodeType = "agent"
 	// NodeLoop is a container: its body repeats until approved or stopped.
 	NodeLoop NodeType = "loop"
+	// NodeGroup is a container: its body's agent steps (members) run at the
+	// same time, in lanes (Node.After), and join into one result whose
+	// outcome (done, changes_requested, failed) names the group's edge.
+	NodeGroup NodeType = "group"
 	// NodeApproval hands the work to a person. Without outgoing edges the
 	// flow stops there; with an approved and/or changes_requested edge the
 	// node's approver decides which one the flow follows.
@@ -78,7 +67,7 @@ var (
 	Categories = []string{"backlog", "todo", "in_progress", "in_review", "done", "cancelled"}
 	itemTypes  = []string{"*", "story", "task", "bug", "epic"}
 	modes      = []string{ModeOff, ModeAsk, ModeAuto}
-	nodeTypes  = []NodeType{NodeAgent, NodeLoop, NodeApproval, NodeStatus, NodeEnd}
+	nodeTypes  = []NodeType{NodeAgent, NodeLoop, NodeGroup, NodeApproval, NodeStatus, NodeEnd}
 )
 
 // Subjects a flow runs on (Graph.Subject); the values are skill subjects.
@@ -133,8 +122,21 @@ type Node struct {
 	// PageTriggers start the step on docs page events (docs page flows only).
 	PageTriggers []activity.PageTrigger `json:"page_triggers,omitempty"`
 	// Loop: the body's node keys (first = entry) and its stop conditions.
-	Body []string             `json:"body,omitempty"`
-	Loop *activity.LoopPolicy `json:"loop,omitempty"`
+	// Group: the body's members (agent steps, in display order) and the
+	// group's settings (nil = defaults).
+	Body  []string              `json:"body,omitempty"`
+	Loop  *activity.LoopPolicy  `json:"loop,omitempty"`
+	Group *activity.GroupPolicy `json:"group,omitempty"`
+	// Group members only: Optional members never fail or block the group;
+	// After names the member of the same group this one follows in its
+	// lane (empty = the member heads a lane) and When the condition on it
+	// (nil = done).
+	Optional bool           `json:"optional,omitempty"`
+	After    string         `json:"after,omitempty"`
+	When     *activity.When `json:"when,omitempty"`
+	// Context (agent steps): how much upstream context the step receives
+	// (nil = its runner's defaults, activity.DefaultContextSettings).
+	Context *activity.ContextSettings `json:"context,omitempty"`
 	// Status: the status set on arrival.
 	Status *activity.StatusTarget `json:"status,omitempty"`
 	// Required nodes cannot be removed or changed by narrower scopes.
@@ -176,7 +178,8 @@ type Resolved struct {
 	runners map[string]activity.Runner
 }
 
-// Runner is the runner of an agent step ("" when its skill did not resolve).
+// Runner is the runner of an agent step ("" when its skill did not resolve),
+// or of a group: its lead's runner.
 func (r Resolved) Runner(key string) activity.Runner { return r.runners[key] }
 
 // UnmarshalJSON refuses to decode a resolution: decode a Graph and Resolve
@@ -200,15 +203,19 @@ func (g *Graph) UnmarshalJSON(data []byte) error {
 }
 
 // normalized is the one place a graph's defaults get one spelling: an
-// explicit inherit location, ask advance or owner approver becomes empty,
-// and notes are trimmed. Every
+// explicit inherit location, ask advance, owner approver, all rerun, done
+// condition or empty group settings or context becomes empty, and notes are
+// trimmed. Every
 // graph passes it, decoded (UnmarshalJSON) or built in Go (Resolve,
 // Digest), so a flow written either way has one digest and its hops pin
 // one rule ("" = inherit, never "inherit").
 func (g Graph) normalized() Graph {
 	if !slices.ContainsFunc(g.Nodes, func(n Node) bool {
 		return n.Location == activity.RuleInherit || n.Loop != nil && n.Loop.Advance == activity.LoopAdvanceAsk ||
-			n.Note != strings.TrimSpace(n.Note) || n.Approver == activity.ApproverOwner
+			n.Note != strings.TrimSpace(n.Note) || n.Approver == activity.ApproverOwner ||
+			n.Group != nil && (*n.Group == activity.GroupPolicy{} || n.Group.Rerun == activity.GroupRerunAll) ||
+			n.When != nil && *n.When == activity.When{Kind: activity.WhenDone} ||
+			n.Context != nil && *n.Context == activity.ContextSettings{}
 	}) {
 		return g
 	}
@@ -226,34 +233,29 @@ func (g Graph) normalized() Graph {
 			p.Advance = ""
 			g.Nodes[i].Loop = &p
 		}
+		if n.Group != nil {
+			p := *n.Group
+			if p.Rerun == activity.GroupRerunAll {
+				p.Rerun = ""
+			}
+			g.Nodes[i].Group = &p
+			if p == (activity.GroupPolicy{}) {
+				g.Nodes[i].Group = nil
+			}
+		}
+		if n.When != nil && *n.When == (activity.When{Kind: activity.WhenDone}) {
+			g.Nodes[i].When = nil
+		}
+		if n.Context != nil && *n.Context == (activity.ContextSettings{}) {
+			g.Nodes[i].Context = nil
+		}
 	}
 	return g
 }
 
 // Issue is a validation problem addressed to a node (empty for the graph).
-type Issue struct {
-	Node    string `json:"node,omitempty"`
-	Field   string `json:"field"`
-	Message string `json:"message"`
-}
-
-// Issues lists every validation problem.
-type Issues []Issue
-
-func (e Issues) Error() string {
-	parts := make([]string, len(e))
-	for i, issue := range e {
-		prefix := issue.Field
-		if issue.Node != "" {
-			prefix = issue.Node + "." + issue.Field
-		}
-		parts[i] = prefix + ": " + issue.Message
-	}
-	return ErrInvalid.Error() + ": " + strings.Join(parts, "; ")
-}
-
-func (e Issues) Unwrap() error { return ErrInvalid }
-
+// Code names the rule for clients that show it in their own words (group
+// rules only so far); Message is the server's wording.
 // SubjectKind is the flow's subject, work_item when unset.
 func (g Graph) SubjectKind() string { return cmp.Or(g.Subject, SubjectWorkItem) }
 
@@ -265,6 +267,9 @@ type Options struct {
 	AllowStatusIDs bool
 	// Parent is the inherited flow; its required nodes must be preserved.
 	Parent *Graph
+	// Limits overrides the graph size limits; zero fields use DefaultLimits
+	// and every field is capped at CeilingLimits.
+	Limits Limits
 }
 
 // Node returns a node by key.
@@ -303,6 +308,12 @@ func (r Resolved) Outcomes(n Node) []activity.Outcome {
 		return []activity.Outcome{activity.OutcomeDone, activity.OutcomeChangesRequested, activity.OutcomeFailed}
 	case NodeLoop:
 		return []activity.Outcome{activity.OutcomeExhausted}
+	case NodeGroup:
+		// A group is sent back only when a member can send it back.
+		if r.groupCanRequestChanges(n) {
+			return []activity.Outcome{activity.OutcomeDone, activity.OutcomeChangesRequested, activity.OutcomeFailed}
+		}
+		return []activity.Outcome{activity.OutcomeDone, activity.OutcomeFailed}
 	case NodeApproval:
 		// A person's decision; a node with neither edge is a plain hand-off.
 		return []activity.Outcome{activity.OutcomeApproved, activity.OutcomeChangesRequested}
@@ -312,169 +323,204 @@ func (r Resolved) Outcomes(n Node) []activity.Outcome {
 	return nil
 }
 
-// FirstOf returns the first agent step of a runner, for manual requests
-// that name a runner but no step.
+// FirstOf returns the first agent step of a runner outside every group, for
+// manual requests that name a runner but no step (a group member runs only
+// with its group, started through the hop into it). A flow whose only steps
+// of a runner are group members has none (ok false): what such a manual
+// request does is the host's decision.
 func (g Resolved) FirstOf(runner activity.Runner) (Node, bool) {
-	i := slices.IndexFunc(g.Nodes, func(n Node) bool { return n.Type == NodeAgent && g.Runner(n.Key) == runner })
+	i := slices.IndexFunc(g.Nodes, func(n Node) bool {
+		_, inGroup := g.GroupOf(n.Key)
+		return n.Type == NodeAgent && g.Runner(n.Key) == runner && !inGroup
+	})
 	if i < 0 {
 		return Node{}, false
 	}
 	return g.Nodes[i], true
 }
 
-type adder func(node, field, format string, args ...any)
+// adder records one validation issue; code names its rule (Issue.Code),
+// "" for issues without one.
+type adder func(code IssueCode, node, field, format string, args ...any)
 
 // Validate reports every structural problem.
 func (g Resolved) Validate(opt Options) error {
 	var out Issues
-	add := func(node, field, format string, args ...any) {
-		out = append(out, Issue{node, field, fmt.Sprintf(format, args...)})
+	add := func(code IssueCode, node, field, format string, args ...any) {
+		out = append(out, Issue{Node: node, Field: field, Message: fmt.Sprintf(format, args...), Code: code})
 	}
-	if len(g.Nodes) == 0 || len(g.Nodes) > MaxNodes {
-		add("", "nodes", "a flow has 1 to %d nodes", MaxNodes)
+	lim := opt.Limits.Effective()
+	if len(g.Nodes) == 0 || len(g.Nodes) > lim.MaxNodes {
+		add("", "", "nodes", "a flow has 1 to %d nodes", lim.MaxNodes)
 		return out
 	}
 	doc := g.Subject == SubjectDocPage
 	switch {
 	case g.Subject == SubjectWorkItem:
 		// One encoding (and digest) per flow: work items are the empty subject.
-		add("", "subject", "leave the subject empty for work item flows")
+		add("", "", "subject", "leave the subject empty for work item flows")
 	case g.Subject != "" && !doc:
-		add("", "subject", "a flow runs on work items or docs pages")
+		add("", "", "subject", "a flow runs on work items or docs pages")
 	}
 	keys := map[string]Node{}
 	for _, n := range g.Nodes {
 		if !keyRe.MatchString(n.Key) {
-			add(n.Key, "key", "use a lowercase letter then letters, digits, - or _ (max 40)")
+			add("", n.Key, "key", "use a lowercase letter then letters, digits, - or _ (max 40)")
 		}
 		if _, dup := keys[n.Key]; dup {
-			add(n.Key, "key", "duplicate node key")
+			add("", n.Key, "key", "duplicate node key")
 		}
 		keys[n.Key] = n
 	}
-	member := map[string]string{} // body node → loop key
+	member := map[string]string{}  // body node → loop key
+	groupOf := map[string]string{} // group member → group key
 	triggers := map[string]string{}
 	pageTriggers := map[string]string{}
 	agents := 0
 	for _, n := range g.Nodes {
 		if utf8.RuneCountInString(n.Name) > maxNameLength {
-			add(n.Key, "name", "at most %d characters", maxNameLength)
+			add("", n.Key, "name", "at most %d characters", maxNameLength)
 		}
 		if !slices.Contains(nodeTypes, n.Type) {
-			add(n.Key, "type", "must be agent, loop, approval, status or end")
+			add("", n.Key, "type", "must be agent, loop, group, approval, status or end")
 			continue
 		}
 		if n.Type != NodeAgent && (n.Skill != "" || len(n.Triggers) > 0 || len(n.PageTriggers) > 0 || len(n.Requires.Checks) > 0 || n.Requires.Acceptance) {
-			add(n.Key, "type", "only agent steps have a skill, triggers or requirements")
+			add("", n.Key, "type", "only agent steps have a skill, triggers or requirements")
 		}
-		if n.Type != NodeLoop && (len(n.Body) > 0 || n.Loop != nil) {
-			add(n.Key, "body", "only loops have a body")
+		if n.Type != NodeLoop && n.Type != NodeGroup && len(n.Body) > 0 {
+			add("", n.Key, "body", "only loops and groups have a body")
+		}
+		if n.Type != NodeLoop && n.Loop != nil {
+			add("", n.Key, "loop", "only loops have stop conditions")
+		}
+		if n.Type != NodeGroup && n.Group != nil {
+			add("", n.Key, "group", "only groups have group settings")
+		}
+		if n.Context != nil {
+			if n.Type != NodeAgent {
+				add("", n.Key, "context", "only agent steps have context settings")
+			} else if n.Context.Validate() != nil {
+				add("", n.Key, "context", "inputs is full or summary, path summary or none, siblings on or off")
+			}
 		}
 		if n.Type != NodeStatus && n.Status != nil {
-			add(n.Key, "status", "only status nodes set a status")
+			add("", n.Key, "status", "only status nodes set a status")
 		}
 		switch {
 		case n.Note != "" && n.Type != NodeApproval:
-			add(n.Key, "note", "only hand-offs to a person have a note")
+			add("", n.Key, "note", "only hand-offs to a person have a note")
 		case !utf8.ValidString(n.Note) || utf8.RuneCountInString(n.Note) > MaxNoteLength:
-			add(n.Key, "note", "at most %d characters", MaxNoteLength)
+			add("", n.Key, "note", "at most %d characters", MaxNoteLength)
 		}
 		switch {
 		case n.Approver != "" && n.Type != NodeApproval:
-			add(n.Key, "approver", "only hand-offs to a person have an approver")
+			add("", n.Key, "approver", "only hand-offs to a person have an approver")
 		case !n.Approver.Valid():
-			add(n.Key, "approver", "approver is owner, team_managers or reviewers")
+			add("", n.Key, "approver", "approver is owner, team_managers or reviewers")
 		case doc && n.Approver.OrDefault() != activity.ApproverOwner:
 			// A docs page run has no team or project: nobody but the run's
 			// owner (and organization owners and admins) could decide.
-			add(n.Key, "approver", "docs page approvals are decided by the run's owner")
+			add("", n.Key, "approver", "docs page approvals are decided by the run's owner")
 		}
 		switch {
 		case !n.Location.Valid():
-			add(n.Key, "location", "location is inherit, cloud or local")
+			add("", n.Key, "location", "location is inherit, cloud or local")
 		case n.Location != "" && n.Type != NodeAgent:
-			add(n.Key, "location", "only agent steps have a location")
+			add("", n.Key, "location", "only agent steps have a location")
 		case doc && n.Location == activity.RuleLocal:
-			add(n.Key, "location", "docs page steps run in the cloud")
+			add("", n.Key, "location", "docs page steps run in the cloud")
 		}
 		switch n.Type {
 		case NodeAgent:
 			agents++
 			validateAgent(n, g.Runner(n.Key), add)
 			if doc && g.Runner(n.Key) == activity.Code {
-				add(n.Key, "skill", "code skills cannot run on a docs page")
+				add("", n.Key, "skill", "code skills cannot run on a docs page")
 			}
 		case NodeLoop:
-			validateLoop(n, keys, member, add)
+			validateLoop(n, keys, member, lim, add)
+		case NodeGroup:
+			g.validateGroup(n, keys, groupOf, lim, add)
 		case NodeStatus:
 			if doc {
-				add(n.Key, "type", "docs page flows have no status changes")
+				add("", n.Key, "type", "docs page flows have no status changes")
 			}
 			switch {
 			case n.Status == nil || !slices.Contains(Categories, n.Status.Category):
-				add(n.Key, "status", "choose one of the status categories")
+				add("", n.Key, "status", "choose one of the status categories")
 			case n.Status.StatusID != "" && !opt.AllowStatusIDs:
-				add(n.Key, "status", "team statuses can only be used in team or project flows")
+				add("", n.Key, "status", "team statuses can only be used in team or project flows")
 			}
 		}
 		if n.Type == NodeAgent {
 			g.validatePageTriggers(n, doc, pageTriggers, add)
 		}
 		if doc && len(n.Triggers) > 0 {
-			add(n.Key, "triggers", "docs page flows start from page events, not status changes")
+			add("", n.Key, "triggers", "docs page flows start from page events, not status changes")
 		}
 		if len(n.Triggers) > MaxTriggersPerNode {
-			add(n.Key, "triggers", "at most %d triggers", MaxTriggersPerNode)
+			add("", n.Key, "triggers", "at most %d triggers", MaxTriggersPerNode)
 		}
 		for _, t := range n.Triggers {
 			switch {
 			case t.FromStatus != "*" && !slices.Contains(Categories, t.FromStatus):
-				add(n.Key, "triggers", "unknown from status %q", t.FromStatus)
+				add("", n.Key, "triggers", "unknown from status %q", t.FromStatus)
 			case !slices.Contains(Categories, t.ToStatus):
-				add(n.Key, "triggers", "unknown to status %q", t.ToStatus)
+				add("", n.Key, "triggers", "unknown to status %q", t.ToStatus)
 			case !slices.Contains(itemTypes, t.ItemType):
-				add(n.Key, "triggers", "unknown item type %q", t.ItemType)
+				add("", n.Key, "triggers", "unknown item type %q", t.ItemType)
 			case !slices.Contains(modes, t.Mode):
-				add(n.Key, "triggers", "mode must be off, ask or auto")
+				add("", n.Key, "triggers", "mode must be off, ask or auto")
 			case t.ToStatusID != "" && !opt.AllowStatusIDs:
-				add(n.Key, "triggers", "team statuses can only be used in team or project flows")
+				add("", n.Key, "triggers", "team statuses can only be used in team or project flows")
 			case t.FromStatus == t.ToStatus && t.ToStatusID == "":
-				add(n.Key, "triggers", "from and to status are the same")
+				add("", n.Key, "triggers", "from and to status are the same")
 			}
 			id := t.FromStatus + ">" + t.ToStatus + ">" + t.ToStatusID + ">" + t.ItemType
 			if other, dup := triggers[id]; dup {
-				add(n.Key, "triggers", "the same status change already starts %q", other)
+				add("", n.Key, "triggers", "the same status change already starts %q", other)
 			}
 			triggers[id] = n.Key
 		}
 	}
 	if agents == 0 {
-		add("", "nodes", "a flow needs at least one agent step")
+		add("", "", "nodes", "a flow needs at least one agent step")
 	}
-	g.validateEdges(keys, member, opt, add)
+	validateGroupMembership(g.Nodes, groupOf, member, add)
+	g.validateEdges(keys, member, groupOf, opt, add)
 	if start, ok := keys[g.Start]; !ok {
-		add("", "start", "the start node %q does not exist", g.Start)
+		add("", "", "start", "the start node %q does not exist", g.Start)
 	} else if member[start.Key] != "" {
-		add("", "start", "start at the loop, not inside it")
+		add("", "", "start", "start at the loop, not inside it")
+	} else if groupOf[start.Key] != "" {
+		add("", "", "start", "start at the group, not inside it")
 	} else {
-		g.validateReach(keys, member, add)
+		g.validateReach(keys, member, groupOf, add)
 	}
 	if opt.Parent != nil {
 		if opt.Parent.SubjectKind() != g.SubjectKind() {
-			add("", "subject", "the inherited flow runs on %s", opt.Parent.SubjectKind())
+			add("", "", "subject", "the inherited flow runs on %s", opt.Parent.SubjectKind())
 		}
-		for _, p := range opt.Parent.Nodes {
+		parent := opt.Parent.normalized()
+		for _, p := range parent.Nodes {
 			if !p.Required {
 				continue
 			}
 			n, ok := keys[p.Key]
 			switch {
 			case !ok:
-				add(p.Key, "required", "the inherited flow requires node %q", p.Key)
+				add("", p.Key, "required", "the inherited flow requires node %q", p.Key)
 			case n.Type != p.Type || n.Skill != p.Skill:
-				add(p.Key, "required", "a required node keeps its type and skill")
+				add("", p.Key, "required", "a required node keeps its type and skill")
 			case !n.Required:
-				add(p.Key, "required", "a required node stays required")
+				add("", p.Key, "required", "a required node stays required")
+			case (p.Type == NodeLoop || p.Type == NodeGroup) && !slices.Equal(n.Body, p.Body):
+				// A required block keeps its steps, in order: none removed,
+				// added, replaced or moved.
+				add("", p.Key, "required", "a required %s keeps its steps", p.Type)
+			case p.Type == NodeGroup:
+				requireGroup(parent, p, n, keys, add)
 			}
 		}
 	}
@@ -489,21 +535,21 @@ func (g Resolved) validatePageTriggers(n Node, doc bool, seen map[string]string,
 		return
 	}
 	if !doc {
-		add(n.Key, "page_triggers", "only docs page flows start from page events")
+		add("", n.Key, "page_triggers", "only docs page flows start from page events")
 		return
 	}
 	if len(n.PageTriggers) > MaxTriggersPerNode {
-		add(n.Key, "page_triggers", "at most %d triggers", MaxTriggersPerNode)
+		add("", n.Key, "page_triggers", "at most %d triggers", MaxTriggersPerNode)
 	}
 	for _, t := range n.PageTriggers {
 		switch {
 		case !slices.Contains(pageEvents, t.Event):
-			add(n.Key, "page_triggers", "unknown page event %q", t.Event)
+			add("", n.Key, "page_triggers", "unknown page event %q", t.Event)
 		case !slices.Contains(PageTriggerModes, t.Mode):
-			add(n.Key, "page_triggers", "page triggers are off or ask")
+			add("", n.Key, "page_triggers", "page triggers are off or ask")
 		}
 		if other, dup := seen[t.Event]; dup {
-			add(n.Key, "page_triggers", "the same page event already starts %q", other)
+			add("", n.Key, "page_triggers", "the same page event already starts %q", other)
 		}
 		seen[t.Event] = n.Key
 	}
@@ -511,63 +557,67 @@ func (g Resolved) validatePageTriggers(n Node, doc bool, seen map[string]string,
 
 func validateAgent(n Node, runner activity.Runner, add adder) {
 	if n.Skill == "" {
-		add(n.Key, "skill", "an agent step runs a skill")
+		add("", n.Key, "skill", "an agent step runs a skill")
 		return
 	}
 	if _, ok := activity.Lookup(runner); !ok {
-		add(n.Key, "skill", "the skill is not resolved; call Resolve first")
+		add("", n.Key, "skill", "the skill is not resolved; call Resolve first")
 		return
 	}
 	if len(n.Requires.Checks) > MaxRequiredChecks {
-		add(n.Key, "requires", "at most %d checks", MaxRequiredChecks)
+		add("", n.Key, "requires", "at most %d checks", MaxRequiredChecks)
 	}
 	for _, c := range n.Requires.Checks {
 		if strings.TrimSpace(c) == "" || len(c) > maxCheckLength {
-			add(n.Key, "requires", "check names are 1-%d characters", maxCheckLength)
+			add("", n.Key, "requires", "check names are 1-%d characters", maxCheckLength)
 		}
 	}
 	if runner != activity.Code && len(n.Requires.Checks) > 0 {
-		add(n.Key, "requires", "only build steps produce checked revisions")
+		add("", n.Key, "requires", "only build steps produce checked revisions")
 	}
 }
 
-func (g Resolved) validateEdges(keys map[string]Node, member map[string]string, opt Options, add adder) {
+func (g Resolved) validateEdges(keys map[string]Node, member, groupOf map[string]string, opt Options, add adder) {
 	seen := map[string]bool{}
 	for _, e := range g.Edges {
 		from, okFrom := keys[e.From]
 		to, okTo := keys[e.To]
 		if !okFrom || !okTo {
-			add(e.From, "edges", "edge %s → %s names an unknown node", e.From, e.To)
+			add("", e.From, "edges", "edge %s → %s names an unknown node", e.From, e.To)
+			continue
+		}
+		if grp := cmp.Or(groupOf[e.From], groupOf[e.To]); grp != "" {
+			add("", e.From, "edges", "skills inside group %q have no edges of their own; connect the group", grp)
 			continue
 		}
 		if !slices.Contains(g.Outcomes(from), e.On) {
-			add(e.From, "edges", "%s has no %q outcome", g.nodeLabel(from), e.On)
+			add("", e.From, "edges", "%s has no %q outcome", g.nodeLabel(from), e.On)
 		}
 		id := e.From + ">" + string(e.On)
 		if seen[id] {
-			add(e.From, "edges", "%q already has a %s edge", e.From, e.On)
+			add("", e.From, "edges", "%q already has a %s edge", e.From, e.On)
 		}
 		seen[id] = true
 		switch e.Start {
 		case "", ModeAsk:
 		case ModeAuto:
-			if to.Type != NodeAgent && to.Type != NodeLoop {
-				add(e.From, "edges", "only edges into agent steps or loops start automatically")
+			if to.Type != NodeAgent && to.Type != NodeLoop && to.Type != NodeGroup {
+				add("", e.From, "edges", "only edges into agent steps, groups or loops start automatically")
 			}
 		default:
-			add(e.From, "edges", "start must be ask or auto")
+			add("", e.From, "edges", "start must be ask or auto")
 		}
 		fromLoop, toLoop := member[e.From], member[e.To]
 		if loop, inner := g.innerLoop(e); inner && e.Start != "" {
-			add(e.From, "edges", "steps inside loop %q follow the loop's advance setting, not the edge's start", loop.Key)
+			add("", e.From, "edges", "steps inside loop %q follow the loop's advance setting, not the edge's start", loop.Key)
 		}
 		switch {
 		case e.From == e.To && !(toLoop != "" && isEntry(keys[toLoop], e.To)):
-			add(e.From, "edges", "a step cannot follow itself outside a loop")
+			add("", e.From, "edges", "a step cannot follow itself outside a loop")
 		case toLoop != "" && fromLoop != toLoop:
-			add(e.From, "edges", "enter loop %q through the loop, not its step %q", toLoop, e.To)
+			add("", e.From, "edges", "enter loop %q through the loop, not its step %q", toLoop, e.To)
 		case fromLoop != "" && e.To == fromLoop:
-			add(e.From, "edges", "a step cannot point at its own loop")
+			add("", e.From, "edges", "a step cannot point at its own loop")
 		}
 	}
 	for _, n := range g.Nodes {
@@ -575,17 +625,20 @@ func (g Resolved) validateEdges(keys map[string]Node, member map[string]string, 
 			continue
 		}
 		if _, ok := g.Next(n.Key, activity.OutcomeExhausted); !ok {
-			add(n.Key, "edges", "a loop needs an exhausted exit")
+			add("", n.Key, "edges", "a loop needs an exhausted exit")
 		}
 		if len(n.Body) > 0 && !slices.ContainsFunc(g.Edges, func(e Edge) bool { return e.To == n.Body[0] && member[e.From] == n.Key }) {
-			add(n.Key, "edges", "a loop needs an edge back to its first step")
+			add("", n.Key, "edges", "a loop needs an edge back to its first step")
 		}
 	}
 	// Work repeats only inside a loop or on a person's decision: collapse
-	// every loop into one node, drop its internal edges and the edges that
-	// leave an approval node (a person decides each time they are taken)
-	// and require the rest to be acyclic.
+	// every group and then every loop into one node, drop their internal
+	// edges and the edges that leave an approval node (a person decides
+	// each time they are taken) and require the rest to be acyclic.
 	rep := func(k string) string {
+		if grp := groupOf[k]; grp != "" {
+			k = grp
+		}
 		if l := member[k]; l != "" {
 			return l
 		}
@@ -611,10 +664,10 @@ func (g Resolved) validateEdges(keys map[string]Node, member map[string]string, 
 		nodes = append(nodes, rep(n.Key))
 	}
 	if cyclic(nodes, adj) {
-		add("", "edges", "steps can only repeat inside a loop or after a person's decision")
+		add("", "", "edges", "steps can only repeat inside a loop or after a person's decision")
 	}
 	if cyclic(nodes, decisions) {
-		add("", "edges", "a hand-off's decision must lead to a step or an end, not back to a hand-off")
+		add("", "", "edges", "a hand-off's decision must lead to a step or an end, not back to a hand-off")
 	}
 }
 
@@ -653,7 +706,7 @@ func (g Resolved) nodeLabel(n Node) string {
 
 // validateReach requires every node to be reachable from the start or a
 // trigger.
-func (g Graph) validateReach(keys map[string]Node, member map[string]string, add adder) {
+func (g Graph) validateReach(keys map[string]Node, member, groupOf map[string]string, add adder) {
 	reach := map[string]bool{}
 	var walk func(string)
 	walk = func(k string) {
@@ -664,6 +717,9 @@ func (g Graph) validateReach(keys map[string]Node, member map[string]string, add
 		reach[k] = true
 		if l := member[k]; l != "" {
 			walk(l)
+		}
+		if grp := groupOf[k]; grp != "" {
+			walk(grp)
 		}
 		for _, b := range n.Body {
 			walk(b)
@@ -682,13 +738,15 @@ func (g Graph) validateReach(keys map[string]Node, member map[string]string, add
 	}
 	for _, n := range g.Nodes {
 		if !reach[n.Key] {
-			add(n.Key, "key", "node is not reachable from the start or a trigger")
+			add("", n.Key, "key", "node is not reachable from the start or a trigger")
 		}
 	}
 }
 
 // Hop resolves where an edge leads: through status nodes (collected), into a
-// loop's first step, to an agent step or a stop. An edge that goes straight
+// loop's first step, to an agent step, into a group or a stop. A hop into a
+// group (directly or as a loop's first step) names the group node, its
+// lead's runner and, in Group, its pinned members, lead and settings. An edge that goes straight
 // (no status node between) from a step of a loop to that loop's first step
 // starts the loop's next iteration (Back). An edge between two steps of the
 // same loop (InLoop) is automatic exactly when the loop advances by itself; its own
@@ -759,6 +817,9 @@ func (g Resolved) hop(e Edge, passed []string) activity.FlowHop {
 		}
 		hop.Node, hop.Name, hop.Runner, hop.Rule = n.Key, cmp.Or(n.Name, n.Key), g.Runner(n.Key), n.Location
 		hop.Back = inner && isEntry(loop, n.Key)
+		if n.Type == NodeGroup {
+			hop.Group = g.groupHop(n)
+		}
 		return hop
 	}
 }
@@ -830,7 +891,8 @@ func (r Requirements) Policy(p activity.Policy) activity.Policy {
 type ResultOf func(skillID string) (skill.Result, bool)
 
 // Resolve derives every agent step's runner from its skill's result
-// (built-ins resolve here; stored skills through results). Steps whose
+// (built-ins resolve here; stored skills through results); a group gets its
+// lead's runner (Resolved.Lead). Steps whose
 // skill is unknown, unusable, a workspace skill or (in docs page flows) a
 // code skill are reported and left
 // without a runner, so Validate rejects them too. g is not modified.
@@ -855,13 +917,21 @@ func (g Graph) Resolve(results ResultOf) (Resolved, Issues) {
 		}
 		switch {
 		case !ok:
-			issues = append(issues, Issue{n.Key, "skill", "the skill is not published or not available here"})
+			issues = append(issues, Issue{Node: n.Key, Field: "skill", Message: "the skill is not published or not available here"})
 		case !r.InFlows():
-			issues = append(issues, Issue{n.Key, "skill", "workspace skills run as sessions and cannot be flow steps yet"})
+			issues = append(issues, Issue{Node: n.Key, Field: "skill", Message: "workspace skills run as sessions and cannot be flow steps yet"})
 		case g.Subject == SubjectDocPage && r.Runner() == activity.Code:
-			issues = append(issues, Issue{n.Key, "skill", "code skills cannot run on a docs page"})
+			issues = append(issues, Issue{Node: n.Key, Field: "skill", Message: "code skills cannot run on a docs page"})
 		default:
 			out.runners[n.Key] = r.Runner()
+		}
+	}
+	// A group runs as its lead: hops into it carry the lead's runner.
+	for _, n := range g.Nodes {
+		if n.Type == NodeGroup {
+			if lead := g.leadOf(n.Body, out.Runner); lead != "" && out.runners[lead] != "" {
+				out.runners[n.Key] = out.runners[lead]
+			}
 		}
 	}
 	return out, issues
@@ -891,4 +961,13 @@ func (g Graph) HasAutoOutsideLoops() bool {
 		_, inner := g.innerLoop(e)
 		return e.Auto() && !inner
 	})
+}
+
+// deref is *v, or the zero value for nil.
+func deref[T any](v *T) T {
+	if v == nil {
+		var zero T
+		return zero
+	}
+	return *v
 }

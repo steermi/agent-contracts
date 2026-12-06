@@ -163,12 +163,12 @@ func TestLinkedFromIDOnSuccessors(t *testing.T) {
 	fix := Run{ID: "fix-1", RootID: "fix-1", Runner: Answer, State: Failed, OwnerID: "dev-1", Version: 4, InputDigest: "in",
 		Subject: page, Location: Cloud, LinkedFromID: "check-1", Outputs: []OutputRef{{Kind: RefDocs, ResourceID: "page-2"}}}
 
-	retry, err := fix.Successor(owner, Command{Type: Retry, ExpectedVersion: 4})
+	retry, err := single(fix.Successor(owner, Command{Type: Retry, ExpectedVersion: 4}))
 	require.NoError(t, err)
 	assert.Equal(t, "check-1", retry.LinkedFromID)
 
 	fix.State = Submitted
-	refine, err := fix.Successor(owner, Command{Type: Refine, ExpectedVersion: 4, Reason: "Shorter"})
+	refine, err := single(fix.Successor(owner, Command{Type: Refine, ExpectedVersion: 4, Reason: "Shorter"}))
 	require.NoError(t, err)
 	assert.Equal(t, "check-1", refine.LinkedFromID)
 

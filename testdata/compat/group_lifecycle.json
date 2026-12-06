@@ -1,0 +1,39 @@
+{
+  "ceiling_first_member": 0.75,
+  "optional_order_code": "group_optional_order",
+  "stopped_join": {
+    "outcome": "failed",
+    "members": [
+      {
+        "node": "sec",
+        "runner": "findings",
+        "run_id": "sec-1",
+        "outcome": "failed"
+      },
+      {
+        "node": "deep",
+        "runner": "findings",
+        "skipped": true
+      },
+      {
+        "node": "cr",
+        "runner": "findings",
+        "run_id": "cr-1",
+        "outcome": "failed"
+      },
+      {
+        "node": "notes",
+        "runner": "answer",
+        "skipped": true,
+        "optional": true
+      }
+    ],
+    "basis": "ba051cb8d98c910d6f4d47848e7c9e804e98cee36ac6e2253d465e3f3fe20476",
+    "stopped_by": "dev-1"
+  },
+  "stopped_outcome": "failed",
+  "stopped_skipped": {
+    "deep": "lane_failed",
+    "notes": "stopped"
+  }
+}

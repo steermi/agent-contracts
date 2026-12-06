@@ -59,7 +59,12 @@ func (r *Run) submit(c Command) error {
 	if err != nil {
 		return err
 	}
+	note, err := cleanHandoffNote(c.HandoffNote)
+	if err != nil {
+		return err
+	}
 	r.Tried = tried
+	r.HandoffNote = note
 	r.Outputs = slices.Clone(c.Outputs)
 	r.Summary = strings.TrimSpace(c.Summary)
 	r.Assumptions = assumptions
@@ -88,6 +93,16 @@ func cleanAssumptions(in []string) ([]string, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// cleanHandoffNote trims a submission's note to the next step; an invalid
+// or too long note is refused rather than cut.
+func cleanHandoffNote(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > MaxHandoffNoteRunes {
+		return "", ErrValidation
+	}
+	return s, nil
 }
 
 // recordCheck keeps the newest provider attempt per repository revision and

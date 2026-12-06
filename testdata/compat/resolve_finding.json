@@ -11,7 +11,7 @@
     "finding_id": "f-1",
     "choice": "target"
   },
-  "evidence_digest": "a33864974863b7f78bb56728f03e132747ae431ecb188b7971fc7c1c434ae4e4",
+  "evidence_digest": "1f27d6b1e393e5dfc650812abfbecaae56343cc24944a81c0a93b5216ba8ab11",
   "findings_for_page_2": [
     {
       "id": "f-2",
@@ -27,7 +27,8 @@
       "suggestion": {
         "action": "update_target",
         "markdown_patch": "within 30 days"
-      }
+      },
+      "fingerprint": "a296952e3fc7029c856a5b407483da6132c1248dc36886ffd98f4b0554be623d"
     }
   ],
   "findings_for_subject": [
@@ -51,7 +52,8 @@
       "suggestion": {
         "action": "decide",
         "rationale": "Both pages are recent."
-      }
+      },
+      "fingerprint": "0c6c397b2dbc860c27551d35e0114fdb8601e27aa8579b8e5c1b3ccf26d946f2"
     }
   ],
   "linked_fix": {
@@ -203,7 +205,8 @@
         "suggestion": {
           "action": "decide",
           "rationale": "Both pages are recent."
-        }
+        },
+        "fingerprint": "0c6c397b2dbc860c27551d35e0114fdb8601e27aa8579b8e5c1b3ccf26d946f2"
       },
       {
         "id": "f-2",
@@ -219,7 +222,8 @@
         "suggestion": {
           "action": "update_target",
           "markdown_patch": "within 30 days"
-        }
+        },
+        "fingerprint": "a296952e3fc7029c856a5b407483da6132c1248dc36886ffd98f4b0554be623d"
       }
     ],
     "recommendation": "changes_requested",

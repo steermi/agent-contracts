@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -176,7 +177,7 @@ func TestLoopEndToEndThroughContracts(t *testing.T) {
 	run := activity.Run{ID: "b1", Runner: activity.Code, State: activity.Submitted, Version: 1, OwnerID: "o", Location: activity.Cloud, Flow: &ref,
 		Outputs: []activity.OutputRef{{Kind: activity.RefRepository, ResourceID: "r", RepositoryID: "r", CommitSHA: "0123456789012345678901234567890123456789"}}}
 	for round := 1; round <= 3; round++ {
-		spawn, err := run.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 1})
+		spawn, err := single(run.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 1}))
 		kind := spawn.Runner
 		require.NoError(t, err)
 		require.Equal(t, activity.Findings, kind)
@@ -833,7 +834,7 @@ func TestApprovalReentersTheLoop(t *testing.T) {
 	require.True(t, ok)
 	assert.Empty(t, stop)
 	assert.Equal(t, "build", hop.Node)
-	next, err := review.Successor(lead, activity.Command{Type: activity.Next, ExpectedVersion: review.Version})
+	next, err := single(review.Successor(lead, activity.Command{Type: activity.Next, ExpectedVersion: review.Version}))
 	require.NoError(t, err)
 	assert.Equal(t, activity.Code, next.Runner)
 	require.NotNil(t, next.Feedback)
@@ -905,4 +906,61 @@ func waitsForApproval(r activity.Run) bool {
 func hopDecided(r activity.Run) bool {
 	stages := r.FlowStages()
 	return len(stages) > 0 && stages[len(stages)-1].Decision != nil
+}
+
+func TestLimitsEffective(t *testing.T) {
+	tests := []struct {
+		name string
+		in   flow.Limits
+		want flow.Limits
+	}{
+		{"zero is default", flow.Limits{}, flow.Limits{MaxNodes: 40, MaxGroupMembers: 10, MaxLoopBody: 4, MaxLoopIterations: 6}},
+		{"override within ceiling", flow.Limits{MaxNodes: 64, MaxGroupMembers: 20, MaxLoopBody: 6, MaxLoopIterations: 9}, flow.Limits{MaxNodes: 64, MaxGroupMembers: 20, MaxLoopBody: 6, MaxLoopIterations: 9}},
+		{"above ceiling is capped", flow.Limits{MaxNodes: 1000, MaxGroupMembers: 100, MaxLoopBody: 50, MaxLoopIterations: 50}, flow.CeilingLimits},
+		{"partial override", flow.Limits{MaxNodes: 8}, flow.Limits{MaxNodes: 8, MaxGroupMembers: 10, MaxLoopBody: 4, MaxLoopIterations: 6}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, tt.in.Effective()) })
+	}
+	assert.Equal(t, flow.Limits{MaxNodes: 128, MaxGroupMembers: 32, MaxLoopBody: 8, MaxLoopIterations: 12}, flow.CeilingLimits)
+}
+
+func nodeIssue(err error) bool {
+	var is flow.Issues
+	if !errors.As(err, &is) {
+		return false
+	}
+	return slices.ContainsFunc(is, func(i flow.Issue) bool { return i.Field == "nodes" })
+}
+
+func TestValidateUsesConfiguredLimits(t *testing.T) {
+	padded := func(n int) flow.Resolved {
+		g := flow.Default()
+		for len(g.Nodes) < n {
+			g.Nodes = append(g.Nodes, flow.Node{Key: "pad" + strings.Repeat("x", len(g.Nodes)%7) + string(rune('a'+len(g.Nodes)%26)) + string(rune('a'+len(g.Nodes)/26))})
+		}
+		return resolved(g)
+	}
+	assert.True(t, nodeIssue(padded(41).Validate(flow.Options{})), "default is 40")
+	assert.False(t, nodeIssue(padded(40).Validate(flow.Options{})))
+	assert.False(t, nodeIssue(padded(41).Validate(flow.Options{Limits: flow.Limits{MaxNodes: 60}})))
+	assert.True(t, nodeIssue(padded(129).Validate(flow.Options{Limits: flow.Limits{MaxNodes: 500}})), "capped at 128")
+
+	iter := func(n int, lim flow.Limits) error {
+		g := flow.Default()
+		node(&g, "quality").Loop.MaxIterations = n
+		return resolved(g).Validate(flow.Options{Limits: lim})
+	}
+	assert.ErrorIs(t, iter(9, flow.Limits{}), flow.ErrInvalid)
+	assert.NoError(t, iter(9, flow.Limits{MaxLoopIterations: 9}))
+	assert.ErrorIs(t, iter(13, flow.Limits{MaxLoopIterations: 99}), flow.ErrInvalid, "capped at 12")
+	assert.ErrorIs(t, iter(6, flow.Limits{MaxLoopIterations: 3}), flow.ErrInvalid)
+}
+
+// single is the one follow-up of a command that starts exactly one.
+func single(s []activity.SuccessorRun, err error) (activity.SuccessorRun, error) {
+	if err != nil || len(s) != 1 {
+		return activity.SuccessorRun{}, cmp.Or(err, activity.ErrConflict)
+	}
+	return s[0], nil
 }

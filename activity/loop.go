@@ -85,12 +85,16 @@ type Red struct {
 // LoopStepOf is the ledger entry of a finished run: its approach, revision,
 // passed required checks and its reds (open blocking findings,
 // LoopPolicy.Blocking; failed required checks). It is the only way a step is built.
+//
+// A group's join run is one step like any other: its reds are the union's
+// blocking findings (advisory ones never block), its revision the group's
+// when the code member wrote one, its cost the group's total.
 func LoopStepOf(r Run) LoopStep {
 	s := LoopStep{RunID: r.ID, Name: r.SkillName(), Runner: r.Runner, Tried: clip(r.Tried, MaxLoopTextRunes), CostTotal: r.Cost}
 	if r.Flow != nil {
 		s.Node = r.Flow.Node
 	}
-	if r.Runner == Code {
+	if r.Runner == Code || r.Join.changedCode() {
 		s.Revision = RevisionDigest(r.Outputs)
 		for _, o := range r.Outputs {
 			if o.Kind == RefRepository {

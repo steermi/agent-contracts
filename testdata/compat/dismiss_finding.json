@@ -9,7 +9,7 @@
     "reason": "Applied",
     "finding_id": "f-2"
   },
-  "evidence_digest": "460c7699b04d495591dd5527ba0fcd5fd36c998681095606cf324de1cb514bf6",
+  "evidence_digest": "9a9836c2f2c30e4bc4ffe2634064de26f6829603658d97caaa5f9e5bca6e1652",
   "run": {
     "subject": {
       "kind": "doc_page",
@@ -54,13 +54,15 @@
       {
         "id": "f-1",
         "severity": "high",
-        "description": "Retention period differs"
+        "description": "Retention period differs",
+        "fingerprint": "17c7835da42b69b6566c7bb91b9148ae7e5b4037e0ef68b00508811f462d1b58"
       },
       {
         "id": "f-2",
         "severity": "low",
         "description": "Duplicate paragraph",
-        "dismissal_reason": "Applied"
+        "dismissal_reason": "Applied",
+        "fingerprint": "163a80a40634dd988d33d79b1b5b6b29707796786ec6db5b3089962aa8ad0d46"
       }
     ],
     "recommendation": "changes_requested",

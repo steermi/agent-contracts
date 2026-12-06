@@ -26,6 +26,12 @@ const EffortKey = "steermi-effort"
 // newer skill still loads on an older host.
 const SourcesKey = "steermi-sources"
 
+// ContextKey asks for a different step context than the runner default
+// (comma separated, see Skill.Context): inputs-full|inputs-summary,
+// path-summary|path-none, siblings-on|siblings-off. Optional; unknown
+// tokens are ignored. A flow node's Context setting still wins.
+const ContextKey = "steermi-context"
+
 // SourceRelatedDocs pins the docs pages related to a docs page run's subject
 // page (as the starter can read them) as inputs.
 const SourceRelatedDocs = "related-docs"
@@ -203,6 +209,15 @@ func (s Skill) Sources() []string {
 		}
 	}
 	return out
+}
+
+// Context is the step context the skill asks for (metadata
+// steermi-context, activity.ParseContextTokens): only the sections it
+// names are set. Precedence: runner default < this < the flow node's
+// Context setting (activity.ContextSettings.Over).
+func (s Skill) Context() activity.ContextSettings {
+	m, _, _ := s.Manifest()
+	return activity.ParseContextTokens(m.Metadata[ContextKey])
 }
 
 // WantsSource reports whether the skill asks for source.

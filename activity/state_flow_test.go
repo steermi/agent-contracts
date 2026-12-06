@@ -25,7 +25,7 @@ func TestFlowSuccessorFollowsPinnedHops(t *testing.T) {
 	}}
 	require.Equal(t, Answer, review.NextRunner())
 	require.Equal(t, "notes", review.SuccessorNode(Next))
-	spawn, err := review.Successor(owner, Command{Type: Next, ExpectedVersion: 1})
+	spawn, err := single(review.Successor(owner, Command{Type: Next, ExpectedVersion: 1}))
 	kind := spawn.Runner
 	require.NoError(t, err)
 	require.Equal(t, Answer, kind)
@@ -63,7 +63,7 @@ func TestOneMoreRoundPastLoopStop(t *testing.T) {
 	require.Equal(t, BlockerRepairLimit, stop, "the loop stops at its iteration limit")
 	_, err := r.Successor(owner, Command{Type: Next, ExpectedVersion: 1})
 	require.ErrorIs(t, err, ErrConflict, "Next follows the stopped loop to a person")
-	spawn, err := r.Successor(owner, Command{Type: ApplyFixes, ExpectedVersion: 1})
+	spawn, err := single(r.Successor(owner, Command{Type: ApplyFixes, ExpectedVersion: 1}))
 	kind := spawn.Runner
 	require.NoError(t, err, "a person may still ask for one more round")
 	require.Equal(t, Code, kind)
@@ -267,19 +267,20 @@ func TestFlowSpawnedRunStartsReady(t *testing.T) {
 	parent := Run{ID: "p", RootID: "p", Runner: Code, State: Submitted, OwnerID: "owner", Location: Local, Flow: loopRef("build", 1)}
 	parent.Flow.Hops = map[Outcome]FlowHop{OutcomeDone: {Node: "review", Runner: Findings, Auto: true, Location: Cloud}}
 	flowActor := Actor{UserID: "owner", Purpose: PurposeFlow}
-	q := Request{Runner: Findings, Location: Cloud, InputDigest: "x", Flow: loopRef("review", 1)}
+	q := Request{Runner: Findings, Location: Cloud, InputDigest: "x", Flow: loopRef("review", 1), Start: true}
 	r, err := NewRun("r", "o", "p", "i", flowActor, q, &parent)
 	require.NoError(t, err)
-	assert.Equal(t, Ready, r.State)
-	r, err = NewRun("r", "o", "p", "i", Actor{UserID: "owner", Role: "member"}, q, &parent)
+	assert.Equal(t, Ready, r.State, "Start: the contract placed it to start at once")
+	q.Start = false
+	r, err = NewRun("r", "o", "p", "i", flowActor, q, &parent)
 	require.NoError(t, err)
-	assert.Equal(t, Suggested, r.State)
+	assert.Equal(t, Suggested, r.State, "the purpose alone starts nothing")
 
 	// Successor decides the automatic hop once (flowGuard: AutoHop) and
 	// places it where the hop is pinned; NewRun takes that placement.
-	placed, err := parent.Successor(flowActor, Command{Type: Next})
+	placed, err := single(parent.Successor(flowActor, Command{Type: Next}))
 	require.NoError(t, err)
-	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Cloud}, placed, "the flow starts the hop where it is pinned")
+	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Cloud, Node: "review", Start: true}, placed, "the flow starts the hop where it is pinned, at once")
 	ask := parent
 	ask.Flow = loopRef("build", 1)
 	ask.Flow.Hops = map[Outcome]FlowHop{OutcomeDone: {Node: "review", Runner: Findings, Location: Cloud}}
@@ -616,9 +617,9 @@ func TestStepApprovalDecision(t *testing.T) {
 	hop, auto = r.AutoHop()
 	assert.True(t, auto, "the decision starts the step: no auto edge needed")
 	assert.False(t, hop.Auto)
-	next, err := r.Successor(flowActor, Command{Type: Next, ExpectedVersion: 2})
+	next, err := single(r.Successor(flowActor, Command{Type: Next, ExpectedVersion: 2}))
 	require.NoError(t, err)
-	assert.Equal(t, SuccessorRun{Runner: Answer, Location: Cloud, Feedback: &Feedback{Text: "Cover the empty state.", Source: FeedbackStepDecision, By: "owner"}}, next,
+	assert.Equal(t, SuccessorRun{Runner: Answer, Location: Cloud, Node: "plan", Feedback: &Feedback{Text: "Cover the empty state.", Source: FeedbackStepDecision, By: "owner"}, Start: true}, next,
 		"the feedback names its source and who asked, whoever starts the step")
 	stages := r.FlowStages()
 	require.Len(t, stages, 2)
@@ -694,7 +695,7 @@ func TestApplyFixesNeverPassesADecidingApproval(t *testing.T) {
 	assert.NotContains(t, allowed, ApplyFixes)
 	_, err := decided.Successor(owner, Command{Type: ApplyFixes, ExpectedVersion: 2})
 	require.ErrorIs(t, err, ErrConflict)
-	next, err := decided.Successor(owner, Command{Type: Next, ExpectedVersion: 2})
+	next, err := single(decided.Successor(owner, Command{Type: Next, ExpectedVersion: 2}))
 	require.NoError(t, err)
 	require.NotNil(t, next.Feedback)
 	assert.Equal(t, FeedbackStepDecision, next.Feedback.Source)
@@ -710,7 +711,7 @@ func TestApplyFixesNeverPassesADecidingApproval(t *testing.T) {
 func TestRefineFeedbackSource(t *testing.T) {
 	owner := Actor{UserID: "owner", Role: "member"}
 	r := Run{Runner: Answer, State: Submitted, Version: 1, OwnerID: "owner", Location: Cloud, Outputs: []OutputRef{{Kind: RefDocs, ResourceID: "d", Revision: "1"}}}
-	next, err := r.Successor(owner, Command{Type: Refine, ExpectedVersion: 1, Reason: " Shorter. "})
+	next, err := single(r.Successor(owner, Command{Type: Refine, ExpectedVersion: 1, Reason: " Shorter. "}))
 	require.NoError(t, err)
 	assert.Equal(t, &Feedback{Text: "Shorter.", Source: FeedbackRefine, By: "owner"}, next.Feedback)
 

@@ -83,7 +83,7 @@ func TestStepModeCarriedToSuccessors(t *testing.T) {
 	// The chain's mode reaches the successor through Successor.
 	first.State, first.Version = Submitted, 1
 	first.Flow = &FlowRef{VersionID: "v", Node: "build", Hops: map[Outcome]FlowHop{OutcomeDone: {Node: "review", Runner: Findings}}}
-	placed, err := first.Successor(owner, Command{Type: Next, ExpectedVersion: 1})
+	placed, err := single(first.Successor(owner, Command{Type: Next, ExpectedVersion: 1}))
 	require.NoError(t, err)
 	next, err = NewRun("n", "o", "p", "i", owner, Request{Runner: placed.Runner, Location: placed.Location, InputDigest: "x", StepMode: placed.StepMode}, &first)
 	require.NoError(t, err)
@@ -130,16 +130,16 @@ func TestSuccessorRunPlacement(t *testing.T) {
 		Flow: &FlowRef{VersionID: "v", Node: "build", Hops: map[Outcome]FlowHop{OutcomeDone: {Node: "review", Runner: Findings, Location: Cloud}}}}
 	next := func(r Run, c Command) SuccessorRun {
 		c.Type, c.ExpectedVersion = Next, r.Version
-		s, err := r.Successor(owner, c)
+		s, err := single(r.Successor(owner, c))
 		require.NoError(t, err)
 		return s
 	}
-	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Cloud}, next(r, Command{}), "the pinned hop location; flow stored empty")
+	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Cloud, Node: "review"}, next(r, Command{}), "the pinned hop location; flow stored empty")
 	_, err := r.Successor(admin, Command{Type: Next, ExpectedVersion: 1, Location: Local})
 	require.ErrorIs(t, err, ErrForbidden)
 	_, err = r.Successor(owner, Command{Type: Next, ExpectedVersion: 1, Location: "moon"})
 	require.ErrorIs(t, err, ErrValidation)
-	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Local, LocationChosen: true},
+	assert.Equal(t, SuccessorRun{Runner: Findings, Location: Local, LocationChosen: true, Node: "review"},
 		next(r, Command{Location: Local}), "the person's choice wins")
 	_, err = r.Successor(owner, Command{Type: Retry, ExpectedVersion: 1, Location: Cloud})
 	require.Error(t, err)
@@ -156,7 +156,7 @@ func TestSuccessorRunPlacement(t *testing.T) {
 	require.Error(t, err, "machines never choose a mode")
 
 	failed := Run{Runner: Code, State: Failed, OwnerID: "owner", Version: 1, Location: Local, StepMode: StepModeAsk}
-	s, err := failed.Successor(owner, Command{Type: Retry, ExpectedVersion: 1})
+	s, err := single(failed.Successor(owner, Command{Type: Retry, ExpectedVersion: 1}))
 	require.NoError(t, err)
 	assert.Equal(t, SuccessorRun{Runner: Code, Location: Local, StepMode: StepModeAsk}, s)
 	_, err = failed.Successor(owner, Command{Type: Retry, ExpectedVersion: 1, StepMode: StepModeFlow})

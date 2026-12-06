@@ -3,7 +3,6 @@ package activity
 import (
 	"cmp"
 	"slices"
-	"strings"
 )
 
 // SkillRef pins the skill a run follows: the latest published version when
@@ -88,7 +87,11 @@ type FlowHop struct {
 	Back bool `json:"back,omitempty"`
 	// InLoop: the hop leads to a step of the same quality loop, so the
 	// loop's advance decided Auto and its own stops bound it. Hops pinned
-	// before this field read false (treated as outside a loop).
+	// before this field read false (treated as outside a loop). On a
+	// group member's hop (MemberHop.FlowHop) it means something else: the
+	// member's group sits in a loop. A hop entering a loop from outside
+	// has InLoop false while the members of its group are InLoop, so
+	// never read a member's InLoop as "this edge stays inside a loop".
 	InLoop bool `json:"in_loop,omitempty"`
 	// Rule is the target step's location rule as the flow version states it
 	// (flow.Node.Location; empty = RuleInherit).
@@ -98,6 +101,10 @@ type FlowHop struct {
 	// on hops the host did not resolve (stops, older pins): such a hop is
 	// never automatic.
 	Location Location `json:"location,omitempty"`
+	// Group is set when the hop enters a group (Node is then the group
+	// node, Name its name and Runner its lead's runner): the members to
+	// start, their lanes, the lead and the group's settings.
+	Group *GroupHop `json:"group,omitempty"`
 }
 
 // LocationRule is a flow step's location setting: inherit (the default when
@@ -177,7 +184,8 @@ func (p LoopPolicy) Blocking() Severity { return cmp.Or(p.StopBelow, High) }
 // above Blocking. It decides a loop review's approved outcome, what stall
 // detection and the loop ledger compare, and which approve is refused.
 // Dismissals do not matter here; callers drop them where they must.
-func (p LoopPolicy) blocks(f Finding) bool { return f.Severity.AtOrAbove(p.Blocking()) }
+// An advisory finding (a group's, held by optional lanes only) never blocks.
+func (p LoopPolicy) blocks(f Finding) bool { return !f.Advisory && f.Severity.AtOrAbove(p.Blocking()) }
 
 // StallFingerprint identifies what a finished findings round left open, for
 // stall detection: its blocking findings that no person dismissed, compared
@@ -251,6 +259,11 @@ type FlowRef struct {
 	// same version carry them (flow.Resolved.Ref).
 	Rule string `json:"rule,omitempty"`
 	Arm  string `json:"arm,omitempty"`
+	// Group places the run in one execution of a group: a member (Node is
+	// the member's node; it pins no Hops, its group's exits ride on
+	// Group.Exits) or the group's join run (Node is the group node; its
+	// Hops are the group's exits). IsMember, IsJoin.
+	Group *GroupRef `json:"group,omitempty"`
 }
 
 // Outcome classifies a submitted, completed or failed run; "" otherwise.
@@ -271,6 +284,10 @@ func (r Run) Outcome() Outcome {
 				return OutcomeChangesRequested
 			}
 		}
+	}
+	if r.Join != nil {
+		// A group's join run: the group's outcome (GroupStateOf).
+		return r.Join.Outcome
 	}
 	switch r.Runner {
 	case Code:
@@ -320,7 +337,7 @@ func (r Run) BlockingSeverity() Severity { return r.loopPolicy().Blocking() }
 // blocking severity (BlockingSeverity): Apply refuses it, and runners may
 // ask first to tell the model which rule it broke.
 func (r Run) ContradictsApprove(c Command) bool {
-	return c.Type == SubmitFindings && c.Recommendation == Approve && slices.ContainsFunc(c.Findings, r.loopPolicy().blocks)
+	return c.Type == SubmitFindings && c.Recommendation == Approve && slices.ContainsFunc(c.Findings, func(f Finding) bool { return r.loopPolicy().blocks(f.submitted()) })
 }
 
 var severityRank = map[Severity]int{Low: 1, Medium: 2, High: 3, Critical: 4}
@@ -342,7 +359,7 @@ func AnyAtOrAbove(findings []Finding, min Severity) bool {
 func Fingerprint(findings []Finding) string {
 	keys := make([]string, 0, len(findings))
 	for _, f := range findings {
-		keys = append(keys, string(f.Severity)+"|"+strings.ToLower(strings.TrimSpace(f.Location))+"|"+strings.ToLower(strings.Join(strings.Fields(f.Description), " ")))
+		keys = append(keys, findingKey(f))
 	}
 	slices.Sort(keys)
 	return Digest(keys)
@@ -374,6 +391,10 @@ func RevisionDigest(outputs []OutputRef) string {
 // round's revision, so reviewing it again cannot help. An inconclusive
 // review in a loop has no hop of its own (Outcome exhausted): FlowNext
 // sends it to the exhausted hop without asking Stop.
+//
+// A group's join run stops like any run on its own cost (the group's) and
+// findings (the union); another round also stops when its code member
+// handed back the previous round's revision.
 func (l LoopState) Stop(r Run, hop FlowHop) Blocker {
 	switch {
 	case hop.Back && l.Iteration >= l.MaxIterations:
@@ -387,10 +408,17 @@ func (l LoopState) Stop(r Run, hop FlowHop) Blocker {
 		return BlockerLoopStalled
 	case hop.Back && r.Runner == Code && r.ChecksFailed() && l.repeats(CheckFingerprint(r.FailedChecks()), alwaysStallRounds):
 		return BlockerLoopStalled
-	case r.Runner == Code && hop.Runner == Findings && l.Iteration > 1 && l.Revision != "" && RevisionDigest(r.Outputs) == l.Revision:
+	case r.Runner == Code && hop.Runner == Findings && l.sameRevision(r),
+		hop.Back && r.Join.changedCode() && l.sameRevision(r):
 		return BlockerLoopStalled
 	}
 	return ""
+}
+
+// sameRevision reports whether r hands back the revision the loop's
+// previous round wrote.
+func (l LoopState) sameRevision(r Run) bool {
+	return l.Iteration > 1 && l.Revision != "" && RevisionDigest(r.Outputs) == l.Revision
 }
 
 // alwaysStallRounds is the window of the failed-check stop every loop has:
@@ -428,9 +456,11 @@ func (r Run) FlowNext() (hop FlowHop, stop Blocker, ok bool) {
 // flowBase is the hop the run's own outcome leads to, before any step
 // decision: the pinned hop of the outcome, or the loop's exhausted hop with
 // the stop reason. An inconclusive review in a loop (OutcomeExhausted)
-// leaves through the exhausted hop and needs no edge of its own.
+// leaves through the exhausted hop and needs no edge of its own. A group
+// member has none: its group's join run follows the hop of the group's
+// outcome.
 func (r Run) flowBase() (hop FlowHop, stop Blocker, ok bool) {
-	if r.Flow == nil {
+	if r.Flow == nil || r.Flow.IsMember() {
 		return FlowHop{}, "", false
 	}
 	o := r.Outcome()
@@ -465,11 +495,13 @@ func (r Run) flowBase() (hop FlowHop, stop Blocker, ok bool) {
 }
 
 // MapHops returns a copy of the ref with f applied to every hop it pins:
-// each outcome's hop, the loop's exhausted hop and, nested under any of
-// them, the hop of each decision at an approval node (f sees a hop before
-// its decision hops). Hosts resolve pinned hops (their Location) with it and
+// each outcome's hop, the loop's exhausted hop, the members and exits of
+// the run's group (FlowRef.Group) and, nested under any of them, the hop of each
+// decision at an approval node and each member of a hop into a group (f
+// sees a hop before its decision and member hops). Hosts resolve pinned hops (their Location) with it and
 // never walk the hop tree themselves. f receives hops it may change freely;
-// f's result's Decide map is replaced by the mapped copy.
+// f's result's Decide map and Group members are replaced by the mapped
+// copies.
 func (f FlowRef) MapHops(fn func(FlowHop) FlowHop) FlowRef {
 	var visit func(FlowHop) FlowHop
 	visit = func(h FlowHop) FlowHop {
@@ -481,19 +513,24 @@ func (f FlowRef) MapHops(fn func(FlowHop) FlowHop) FlowRef {
 			}
 			h.Decide = decide
 		}
+		if h.Group != nil {
+			group := *h.Group
+			group.Members = mapMembers(group.Members, visit)
+			h.Group = &group
+		}
 		return h
 	}
-	if f.Hops != nil {
-		hops := make(map[Outcome]FlowHop, len(f.Hops))
-		for o, h := range f.Hops {
-			hops[o] = visit(h)
-		}
-		f.Hops = hops
-	}
+	f.Hops = mapHops(f.Hops, visit)
 	if f.Loop != nil {
 		loop := *f.Loop
 		loop.Exhausted = visit(loop.Exhausted)
 		f.Loop = &loop
+	}
+	if f.Group != nil {
+		group := *f.Group
+		group.Members = mapMembers(group.Members, visit)
+		group.Exits = mapHops(group.Exits, visit)
+		f.Group = &group
 	}
 	return f
 }
@@ -522,10 +559,11 @@ func (r Run) reworkHop() (FlowHop, bool) {
 // canApplyFixes reports whether "one more round" may follow the
 // changes-requested edge of a submitted review. Once the flow stands at (or
 // passed) an approval node that decides, its decision is the only way on:
-// one more round there is RequestStepChanges, recorded with its reason.
+// one more round there is RequestStepChanges, recorded with its reason. A
+// group's join run stands for the group's reviews, whatever its runner.
 func (r Run) canApplyFixes() bool {
 	_, rework := r.reworkHop()
-	return rework && r.Runner == Findings && r.State == Submitted && !r.flowPath().reachedApproval()
+	return rework && (r.Runner == Findings || r.Join != nil) && r.State == Submitted && !r.flowPath().reachedApproval()
 }
 
 // NextRunner is the runner a Next command starts, "" when none. The pinned
@@ -572,6 +610,13 @@ func (r Run) SuccessorNode(t CommandType) string {
 // explicit start. It reads the findings as submitted only, so answering
 // or dismissing never makes a hop automatic. Whether the organization
 // allows auto edges outside loops is the host's policy.
+//
+// Groups: a hop into a group is automatic like any other, and then starts
+// every lane head ready at entry (Successor); it is pinned to the cloud
+// when every one of those heads is (a local head waits for a person's
+// Next). Members never follow a hop of their own (FlowNext); the group's
+// join run follows the group's outcome hop under these same rules, its
+// findings (the union) deciding about decide findings.
 func (r Run) AutoHop() (FlowHop, bool) {
 	p := r.flowPath()
 	hop := p.hop()
@@ -581,7 +626,17 @@ func (r Run) AutoHop() (FlowHop, bool) {
 	// OpenDecisions repeats guard's locksNotes rule: hosts call AutoHop
 	// without the guard (flow advance rows, run views), so it must hold
 	// here on its own and never report a hop while a question waits.
-	return hop, p.ok() && p.stop == "" && start && hop.Runner != "" && r.StepMode != StepModeAsk && hop.Location == Cloud && r.OpenDecisions() == 0
+	return hop, p.ok() && p.stop == "" && start && hop.Runner != "" && r.StepMode != StepModeAsk && r.hopInCloud(hop) && r.OpenDecisions() == 0
+}
+
+// hopInCloud reports whether hop runs in the cloud: its pinned location,
+// or for a hop into a group the location of every lane head it starts.
+func (r Run) hopInCloud(hop FlowHop) bool {
+	if hop.Group == nil {
+		return hop.Location == Cloud
+	}
+	heads := r.entryHeads(hop)
+	return len(heads) > 0 && !slices.ContainsFunc(heads, func(m MemberHop) bool { return m.Location != Cloud })
 }
 
 // AdvancePausedReason is why the host did not start a hop AutoHop admitted
@@ -626,9 +681,13 @@ func (r Run) flowGuard(a Actor, t CommandType) error {
 // SkillName names the run for people: its pinned skill's title. This is the
 // only fallback to the runner's label (a run without a named skill); hosts
 // and clients show this value and never derive a name themselves.
+// A group's join run is named after its group (GroupRef.Name).
 func (r Run) SkillName() string {
 	if r.Skill != nil && r.Skill.Name != "" {
 		return r.Skill.Name
+	}
+	if r.Flow.IsJoin() && r.Flow.Group.Name != "" {
+		return r.Flow.Group.Name
 	}
 	return r.Runner.Label()
 }

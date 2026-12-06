@@ -1,6 +1,7 @@
 package contracts_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/steermi/agent-contracts/activity"
 	"github.com/steermi/agent-contracts/flow"
 	"github.com/steermi/agent-contracts/locallaunch"
+	"github.com/steermi/agent-contracts/skill"
 	"github.com/steermi/agent-contracts/skill/builtin"
 )
 
@@ -145,7 +147,7 @@ func TestCompatWire(t *testing.T) {
 	var public []string
 	for _, c := range []activity.CommandType{
 		activity.Continue, activity.Confirm, activity.Retry, activity.Start, activity.Clarify, activity.TakeLocal,
-		activity.ResumeCloud, activity.Handoff, activity.Fail, activity.Cancel, activity.Submit, activity.SubmitFindings,
+		activity.ResumeCloud, activity.HandoffRun, activity.Fail, activity.Cancel, activity.Submit, activity.SubmitFindings,
 		activity.Decide, activity.Revise, activity.Next, activity.ApplyFixes, activity.Refine, activity.CloseMeeting, activity.RecordMeetingRecap,
 		activity.StopMeetingTurn, activity.TurnComplete, activity.Interrupt, activity.RecordCheck, activity.RecordCost,
 	} {
@@ -208,8 +210,8 @@ func TestCompatBoundaries(t *testing.T) {
 
 	t.Run("stale version and digest", func(t *testing.T) {
 		c := r
-		assert.ErrorIs(t, c.Apply(owner, activity.Command{Type: activity.Handoff, ExpectedVersion: c.Version - 1}), activity.ErrStale)
-		assert.ErrorIs(t, c.Apply(owner, activity.Command{Type: activity.Handoff, ExpectedVersion: c.Version, InputDigest: activity.Digest("ticket@2")}), activity.ErrStale)
+		assert.ErrorIs(t, c.Apply(owner, activity.Command{Type: activity.HandoffRun, ExpectedVersion: c.Version - 1}), activity.ErrStale)
+		assert.ErrorIs(t, c.Apply(owner, activity.Command{Type: activity.HandoffRun, ExpectedVersion: c.Version, InputDigest: activity.Digest("ticket@2")}), activity.ErrStale)
 	})
 	t.Run("invalid command", func(t *testing.T) {
 		c := r
@@ -225,7 +227,7 @@ func TestCompatBoundaries(t *testing.T) {
 	})
 	t.Run("take local starts a new generation", func(t *testing.T) {
 		c := r
-		require.NoError(t, c.Apply(owner, activity.Command{Type: activity.Handoff, ExpectedVersion: c.Version}))
+		require.NoError(t, c.Apply(owner, activity.Command{Type: activity.HandoffRun, ExpectedVersion: c.Version}))
 		gen := c.Generation
 		c.LaunchID = "launch-1"
 		require.NoError(t, c.Apply(owner, activity.Command{Type: activity.TakeLocal, ExpectedVersion: c.Version}))
@@ -467,7 +469,7 @@ func TestCompatResolveFinding(t *testing.T) {
 		require.NoError(t, fix.Apply(owner, activity.Command{Type: c, ExpectedVersion: fix.Version}))
 	}
 	fix.CreatedAt, fix.UpdatedAt = at, at
-	retry, err := fix.Successor(owner, activity.Command{Type: activity.Retry, ExpectedVersion: fix.Version})
+	retry, err := single(fix.Successor(owner, activity.Command{Type: activity.Retry, ExpectedVersion: fix.Version}))
 	require.NoError(t, err)
 	fixRequest.CommandKey, fixRequest.LinkedFromID = "cmd-7", retry.LinkedFromID
 	retried, err := activity.NewRun("fix-2", "org-1", "", "", owner, fixRequest, &fix)
@@ -579,9 +581,9 @@ func TestCompatFlowRunUX(t *testing.T) {
 		Location: activity.Local, StepMode: activity.StepModeAsk, Flow: &build}
 	_, auto := run.AutoHop()
 	next := activity.Command{Type: activity.Next, CommandKey: "k2", ExpectedVersion: 3, Location: activity.Local, StepMode: activity.StepModeFlow}
-	placed, err := run.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 3})
+	placed, err := single(run.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 3}))
 	require.NoError(t, err)
-	chosen, err := run.Successor(owner, next)
+	chosen, err := single(run.Successor(owner, next))
 	require.NoError(t, err)
 	blocked := activity.Run{ID: "r2", OrgID: "org-1", Runner: activity.Code, State: activity.Running, Version: 4, OwnerID: "dev-1", Location: activity.Cloud}
 	require.NoError(t, blocked.Apply(activity.Actor{OrgID: "org-1", UserID: "dev-1", Purpose: activity.PurposeCoordinator},
@@ -643,7 +645,7 @@ func TestCompatApproval(t *testing.T) {
 	require.NoError(t, run.Apply(lead, activity.Command{Type: activity.RequestStepChanges, ExpectedVersion: 1, Reason: "Handle the empty list.", Facts: manages}))
 	require.Len(t, run.StepDecisions, 1)
 	run.StepDecisions[0].At, run.UpdatedAt = time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC()
-	next, err := run.Successor(activity.Actor{UserID: "owner", Role: "member", Purpose: activity.PurposeFlow}, activity.Command{Type: activity.Next, ExpectedVersion: run.Version})
+	next, err := single(run.Successor(activity.Actor{UserID: "owner", Role: "member", Purpose: activity.PurposeFlow}, activity.Command{Type: activity.Next, ExpectedVersion: run.Version}))
 	require.NoError(t, err)
 	hop, stop, _ := run.FlowNext()
 	golden(t, "approval", map[string]any{
@@ -656,5 +658,398 @@ func TestCompatApproval(t *testing.T) {
 		// The successor's feedback is what its run stores (Run.Feedback).
 		"successor_feedback": next.Feedback,
 		"public":             map[string]bool{"approve_step": activity.ApproveStep.Public(), "request_step_changes": activity.RequestStepChanges.Public()},
+	})
+}
+
+// Step context (0.8.0): handoffs, verdicts on upstream findings and the
+// <flow_context> each runner gets, one golden per case: code after
+// findings, findings after findings (with the deep review's verdicts and
+// the lane's findings), answer after code (summaries) and a round 1 review
+// that already sees the ledger. The rendered block locks its framing.
+func TestCompatFlowContext(t *testing.T) {
+	owner := activity.Actor{OrgID: "org-1", UserID: "dev-1", Role: "member"}
+	node := func(n string, iteration int) *activity.FlowRef {
+		f := &activity.FlowRef{VersionID: "v1", Node: n}
+		if iteration > 0 {
+			f.Loop = &activity.LoopState{Key: "quality", LoopPolicy: activity.LoopPolicy{MaxIterations: 3}, Iteration: iteration}
+		}
+		return f
+	}
+	names := map[string]string{"plan": "Plan", "build": "Build", "review": "Review", "deep": "Deep review", "notes": "Release notes"}
+	plan := activity.Run{ID: "plan-1", Runner: activity.Answer, State: activity.Completed, Flow: node("plan", 0),
+		Outputs: []activity.OutputRef{docs}, Summary: "Export as PDF from the report page.", HandoffNote: "Only A4 is in scope.",
+		StepDecisions: []activity.StepDecision{{Node: "owner", Outcome: activity.OutcomeApproved, UserID: "lead-1", EvidenceDigest: "d", At: at}}}
+	build := activity.Run{ID: "build-1", Runner: activity.Code, State: activity.Completed, Flow: node("build", 1),
+		Outputs: []activity.OutputRef{repo}, Summary: "Added the PDF export.", Tried: "reuse the HTML renderer",
+		Assumptions: []string{"Fonts are embedded"}, HandoffNote: "The PDF path is built from the report id."}
+
+	// The first review submits; the deep review judges its findings.
+	review := activity.Run{ID: "review-1", Runner: activity.Findings, State: activity.Running, Version: 2, OwnerID: "dev-1", InputDigest: "in", Flow: node("review", 1)}
+	require.NoError(t, review.Apply(owner, activity.Command{Type: activity.SubmitFindings, ExpectedVersion: 2, Summary: "Two issues.",
+		Recommendation: activity.ChangesRequested, HandoffNote: "Check the path handling first.", Findings: []activity.Finding{
+			{ID: "f-1", Severity: activity.High, Location: "export/pdf.go:40", Description: "The PDF path may escape the export directory"},
+			{ID: "f-2", Severity: activity.Medium, Location: "export/pdf.go", Description: "No test for an empty report"},
+			{ID: "f-3", Severity: activity.Low, Description: "Button label says Print"},
+		}}))
+	deep := activity.Run{ID: "deep-1", Runner: activity.Findings, State: activity.Running, Version: 2, OwnerID: "dev-1", InputDigest: "in", Flow: node("deep", 1)}
+	deepCtx := activity.ContextFor(deep, activity.ContextInput{Flow: "Ship", Names: names, Ancestors: ancestors(plan, build, review)})
+	submitDeep := activity.Command{Type: activity.SubmitFindings, CommandKey: "cmd-9", ExpectedVersion: 2, Summary: "One issue stands.",
+		Recommendation: activity.ChangesRequested, HandoffNote: "The PDF path is safe: ids are UUIDs.",
+		Verdicts: []activity.FindingVerdict{
+			{FindingID: "f-1", Verdict: activity.VerdictDismissed, Reason: "Report ids are UUIDs; the path cannot escape."},
+			{FindingID: "f-2", Verdict: activity.VerdictRefined},
+			{FindingID: "f-3", Verdict: activity.VerdictConfirmed},
+		},
+		Findings: []activity.Finding{{ID: "f-1", Severity: activity.High, Location: "export/pdf_test.go", Description: "No test for a report without rows", Supersedes: []string{"f-2"}}},
+	}
+	handed, _ := activity.LaneFindings([]activity.Run{review})
+	for _, f := range handed {
+		submitDeep.Facts.UpstreamFindingIDs = append(submitDeep.Facts.UpstreamFindingIDs, f.ID)
+	}
+	require.NoError(t, deep.Apply(owner, submitDeep))
+	deep.State, deep.UpdatedAt = activity.Completed, at
+	review.State, review.UpdatedAt = activity.Completed, at
+
+	// A fix in round 2 works from the lane's findings.
+	fix := activity.Run{ID: "build-2", Runner: activity.Code, Flow: node("build", 2)}
+	fix.Flow.Loop.Ledger = activity.LedgerWith(activity.LedgerWith(nil, 1, activity.LoopStepOf(build)), 1, activity.LoopStepOf(review))
+	codeAfterFindings := activity.ContextFor(fix, activity.ContextInput{Flow: "Ship", Names: names, Ancestors: ancestors(plan, build, review, deep)})
+
+	notes := activity.Run{ID: "notes-1", Runner: activity.Answer, Flow: node("notes", 0)}
+	answerAfterCode := activity.ContextFor(notes, activity.ContextInput{Flow: "Ship", Names: names, Ancestors: ancestors(plan, build)})
+
+	round1 := activity.Run{ID: "review-1", Runner: activity.Findings, Flow: node("review", 1)}
+	round1.Flow.Loop.Ledger = activity.LedgerWith(nil, 1, activity.LoopStepOf(build))
+	round1Ctx := activity.ContextFor(round1, activity.ContextInput{Flow: "Ship", Names: names, Ancestors: ancestors(plan, build),
+		Group:    &activity.GroupPosition{Node: "checks", Name: "Checks", Lane: "Review"},
+		Siblings: []activity.Sibling{{Node: "security", Name: "Security review", Description: "Covers auth and input handling."}}})
+
+	laneKept, laneDismissed := activity.LaneFindings([]activity.Run{review, deep})
+	golden(t, "flow_context", map[string]any{
+		"submit_deep_command":     submitDeep,
+		"deep_run":                deep,
+		"deep_evidence_digest":    deep.EvidenceDigest(),
+		"handoff_build":           activity.HandoffOf(build, "Build"),
+		"handoff_deep_findings":   activity.HandoffOf(deep, "Deep review").Part(activity.PartFindings),
+		"lane_findings":           laneKept,
+		"lane_dismissed":          laneDismissed,
+		"findings_after_findings": deepCtx,
+		"code_after_findings":     codeAfterFindings,
+		"answer_after_code":       answerAfterCode,
+		"round_1_ledger":          round1Ctx,
+		"rendered_answer":         activity.RenderFlowContext(answerAfterCode),
+		"default_settings": map[string]activity.ContextSettings{"code": activity.DefaultContextSettings(activity.Code),
+			"findings": activity.DefaultContextSettings(activity.Findings), "answer": activity.DefaultContextSettings(activity.Answer)},
+		"read_step_result_schema": json.RawMessage(activity.ReadStepResultSchema),
+	})
+}
+
+// Flow groups (0.8.0): a group of lanes inside a quality loop. Locks the
+// stored graph (group settings, after/when, optional, step context), its
+// digest, the hop into the group (members, lead, settings), a lane head's
+// ref (no hops; the execution id, the group's name and exits) and a later
+// lane member's ref (same execution).
+func TestCompatFlowGroups(t *testing.T) {
+	results := func(id string) (skill.Result, bool) {
+		switch id {
+		case "sec", "deep", "cr":
+			return skill.ResultFindings, true
+		case "notes":
+			return skill.ResultAnswer, true
+		}
+		return "", false
+	}
+	g := flow.Graph{
+		Start: "plan",
+		Nodes: []flow.Node{
+			{Key: "plan", Type: flow.NodeAgent, Name: "Plan", Skill: builtin.ID(activity.Answer)},
+			{Key: "quality", Type: flow.NodeLoop, Name: "Build and check", Body: []string{"build", "checks"},
+				Loop: &activity.LoopPolicy{MaxIterations: 3, StopBelow: activity.High, Advance: activity.LoopAdvanceAuto}},
+			{Key: "build", Type: flow.NodeAgent, Name: "Build", Skill: builtin.ID(activity.Code)},
+			{Key: "checks", Type: flow.NodeGroup, Name: "Checks", Body: []string{"sec", "deep", "cr", "notes"},
+				Group: &activity.GroupPolicy{MaxParallel: 2}},
+			{Key: "sec", Type: flow.NodeAgent, Name: "Security review", Skill: "sec", Location: activity.RuleCloud},
+			{Key: "deep", Type: flow.NodeAgent, Name: "Deep security review", Skill: "deep", After: "sec",
+				When: &activity.When{Kind: activity.WhenFound, Severity: activity.High}},
+			{Key: "cr", Type: flow.NodeAgent, Name: "Code review", Skill: "cr"},
+			{Key: "notes", Type: flow.NodeAgent, Name: "Release notes", Skill: "notes", Optional: true,
+				Context: &activity.ContextSettings{Inputs: activity.ContextSummary, Siblings: activity.ContextOff}},
+			{Key: "in_review", Type: flow.NodeStatus, Name: "In review", Status: &activity.StatusTarget{Category: "in_review"}},
+			{Key: "owner", Type: flow.NodeApproval, Name: "Needs a decision"},
+			{Key: "end", Type: flow.NodeEnd, Name: "End"},
+		},
+		Edges: []flow.Edge{
+			{From: "plan", To: "quality", On: activity.OutcomeDone, Start: flow.ModeAsk},
+			{From: "build", To: "checks", On: activity.OutcomeDone},
+			{From: "checks", To: "build", On: activity.OutcomeChangesRequested},
+			{From: "checks", To: "in_review", On: activity.OutcomeDone},
+			{From: "checks", To: "owner", On: activity.OutcomeFailed},
+			{From: "quality", To: "owner", On: activity.OutcomeExhausted},
+			{From: "in_review", To: "end", On: activity.OutcomeDone},
+		},
+	}
+	r, issues := g.Resolve(results)
+	require.Empty(t, issues)
+	require.NoError(t, r.Validate(flow.Options{}))
+	buildRef, ok := r.Ref("v1", "build", &activity.Run{ID: "plan-1", Runner: activity.Answer})
+	require.True(t, ok)
+	build := activity.Run{ID: "build-1", Runner: activity.Code, Flow: &buildRef}
+	lead, ok := r.RefVia("v1", "sec", &build, activity.Next)
+	require.True(t, ok)
+	sec := activity.Run{ID: "sec-1", Runner: activity.Findings, Flow: &lead}
+	deep, ok := r.RefVia("v1", "deep", &sec, activity.Next)
+	require.True(t, ok)
+	golden(t, "flow_groups", map[string]any{
+		"graph":        g,
+		"graph_digest": g.Digest(),
+		"lead":         r.Lead("checks"),
+		"group_runner": r.Runner("checks"),
+		"hop_into":     buildRef.Hops[activity.OutcomeDone],
+		"lead_ref":     lead,
+		"member_ref":   deep,
+	})
+}
+
+// groupRuntimeFlow is the flow_groups fixture resolved: Plan → [loop: Build
+// → {Security review → Deep review (found high) ‖ Code review ‖ Release
+// notes (optional)}] → In review → End.
+func groupRuntimeFlow(t *testing.T) flow.Resolved {
+	t.Helper()
+	results := func(id string) (skill.Result, bool) {
+		switch id {
+		case "sec", "deep", "cr":
+			return skill.ResultFindings, true
+		case "notes":
+			return skill.ResultAnswer, true
+		}
+		return "", false
+	}
+	g := flow.Graph{
+		Start: "plan",
+		Nodes: []flow.Node{
+			{Key: "plan", Type: flow.NodeAgent, Name: "Plan", Skill: builtin.ID(activity.Answer)},
+			{Key: "quality", Type: flow.NodeLoop, Name: "Build and check", Body: []string{"build", "checks"},
+				Loop: &activity.LoopPolicy{MaxIterations: 3, StopBelow: activity.High, Advance: activity.LoopAdvanceAuto}},
+			{Key: "build", Type: flow.NodeAgent, Name: "Build", Skill: builtin.ID(activity.Code)},
+			{Key: "checks", Type: flow.NodeGroup, Name: "Checks", Body: []string{"sec", "deep", "cr", "notes"},
+				Group: &activity.GroupPolicy{MaxParallel: 2}},
+			{Key: "sec", Type: flow.NodeAgent, Name: "Security review", Skill: "sec", Location: activity.RuleCloud},
+			{Key: "deep", Type: flow.NodeAgent, Name: "Deep security review", Skill: "deep", After: "sec",
+				When: &activity.When{Kind: activity.WhenFound, Severity: activity.High}},
+			{Key: "cr", Type: flow.NodeAgent, Name: "Code review", Skill: "cr"},
+			{Key: "notes", Type: flow.NodeAgent, Name: "Release notes", Skill: "notes", Optional: true},
+			{Key: "in_review", Type: flow.NodeStatus, Name: "In review", Status: &activity.StatusTarget{Category: "in_review"}},
+			{Key: "owner", Type: flow.NodeApproval, Name: "Needs a decision"},
+			{Key: "end", Type: flow.NodeEnd, Name: "End"},
+		},
+		Edges: []flow.Edge{
+			{From: "plan", To: "quality", On: activity.OutcomeDone, Start: flow.ModeAsk},
+			{From: "build", To: "checks", On: activity.OutcomeDone},
+			{From: "checks", To: "build", On: activity.OutcomeChangesRequested},
+			{From: "checks", To: "in_review", On: activity.OutcomeDone},
+			{From: "checks", To: "owner", On: activity.OutcomeFailed},
+			{From: "quality", To: "owner", On: activity.OutcomeExhausted},
+			{From: "in_review", To: "end", On: activity.OutcomeDone},
+		},
+	}
+	r, issues := g.Resolve(results)
+	require.Empty(t, issues)
+	require.NoError(t, r.Validate(flow.Options{}))
+	return r
+}
+
+// Group runtime (0.8.0): the flow_groups fixture run end to end. Locks the
+// fan-out into the group (one follow-up per ready lane head), the progress
+// at each stage (ready, skipped), the group's join run (outcome, union
+// with sources, dismissals, answers, revision, members, cost), its
+// evidence digest and next hop, the next round's ref from it, and the step
+// after the group's flow context.
+func TestCompatGroupRuntime(t *testing.T) {
+	r := groupRuntimeFlow(t)
+	owner := activity.Actor{OrgID: "org-1", UserID: "dev-1", Role: "member"}
+	cloud := func(h activity.FlowHop) activity.FlowHop {
+		if h.Runner != "" {
+			h.Location = activity.Cloud
+		}
+		return h
+	}
+	plan := activity.Run{ID: "plan-1", Runner: activity.Answer, Cost: 0.5}
+	buildRef, ok := r.RefVia("v1", "build", &plan, activity.Next)
+	require.True(t, ok)
+	buildRef = buildRef.MapHops(cloud)
+	build := activity.Run{ID: "build-1", Runner: activity.Code, State: activity.Submitted, OwnerID: "dev-1", Version: 3, Location: activity.Cloud,
+		Cost: 1.5, Outputs: []activity.OutputRef{repo}, Flow: &buildRef}
+	_, auto := build.AutoHop()
+	require.True(t, auto)
+	fanOut, err := build.Successor(activity.Actor{UserID: "dev-1", Purpose: activity.PurposeFlow}, activity.Command{Type: activity.Next, ExpectedVersion: 3})
+	require.NoError(t, err)
+
+	member := func(id, node string, runner activity.Runner, from *activity.Run, cost float64) activity.Run {
+		ref, ok := r.RefVia("v1", node, from, activity.Next)
+		require.True(t, ok)
+		ref = ref.MapHops(cloud)
+		return activity.Run{ID: id, Runner: runner, State: activity.Running, Version: 2, OwnerID: "dev-1", InputDigest: "in",
+			PredecessorID: from.ID, Cost: cost, Flow: &ref}
+	}
+	submitReview := func(run *activity.Run, upstream []activity.Finding, c activity.Command) {
+		c.Type, c.ExpectedVersion = activity.SubmitFindings, run.Version
+		for _, f := range upstream {
+			c.Facts.UpstreamFindingIDs = append(c.Facts.UpstreamFindingIDs, f.ID)
+		}
+		require.NoError(t, run.Apply(owner, c))
+	}
+	// The build's required check passed before the group: the join run
+	// hands it on with the input revision (its Checks).
+	build.Checks = []activity.Check{{Name: "ci", RepositoryID: repo.RepositoryID, CommitSHA: repo.CommitSHA,
+		Provenance: activity.ProviderVerified, Status: activity.CheckSuccess}}
+	sec := member("sec-1", "sec", activity.Findings, &build, 2.5)
+	cr := member("cr-1", "cr", activity.Findings, &build, 2)
+	groupRef := *sec.Flow.Group
+	entryReady := activity.GroupStateOf(build, nil, groupRef).Ready()
+
+	submitReview(&sec, nil, activity.Command{Summary: "Token handling.", Recommendation: activity.ChangesRequested, Findings: []activity.Finding{
+		{ID: "f-1", Severity: activity.High, Location: "auth/token.go:31", Description: "The refresh token is logged"},
+		{ID: "f-2", Severity: activity.Low, Location: "auth/token.go", Description: "Magic number for the expiry"},
+	}})
+	secState := activity.GroupStateOf(build, []activity.Run{sec, cr}, groupRef)
+	afterSec := secState.Ready()
+	var skippedAfterSec []string
+	for _, m := range secState.Members {
+		if m.Skipped {
+			skippedAfterSec = append(skippedAfterSec, m.Node)
+		}
+	}
+
+	deep := member("deep-1", "deep", activity.Findings, &sec, 3)
+	upstream, _ := activity.LaneFindings([]activity.Run{sec})
+	submitReview(&deep, upstream, activity.Command{Summary: "One issue stands.", Recommendation: activity.ChangesRequested,
+		HandoffNote: "Only the debug logger prints tokens.",
+		Verdicts: []activity.FindingVerdict{
+			{FindingID: "f-1", Verdict: activity.VerdictConfirmed},
+			{FindingID: "f-2", Verdict: activity.VerdictDismissed, Reason: "The expiry is a named constant one line above."},
+		}})
+	submitReview(&cr, nil, activity.Command{Summary: "Same token issue.", Recommendation: activity.ChangesRequested, Findings: []activity.Finding{
+		{ID: "c-1", Severity: activity.High, Location: "auth/token.go:31", Description: "The refresh token is logged"},
+		{ID: "f-1", Severity: activity.Medium, Location: "auth/refresh.go", Description: "No test for an expired refresh token"},
+	}})
+	notes := member("notes-1", "notes", activity.Answer, &build, 1.75)
+	require.NoError(t, notes.Apply(owner, activity.Command{Type: activity.Submit, ExpectedVersion: 2, Summary: "Release notes drafted.",
+		HandoffNote: "Mention the token fix.", Outputs: []activity.OutputRef{docs}}))
+	runs := []activity.Run{sec, deep, cr, notes}
+	state := activity.GroupStateOf(build, runs, groupRef)
+	require.True(t, state.Complete)
+	join, err := activity.NewJoin("join-1", state, nil)
+	require.NoError(t, err)
+	join.CreatedAt, join.UpdatedAt = at, at
+
+	next, stop, ok := join.FlowNext()
+	require.True(t, ok)
+	nextRef, ok := r.RefVia("v1", "build", &join, activity.Next)
+	require.True(t, ok)
+	fix := activity.Run{ID: "build-2", Runner: activity.Code, Flow: &nextRef}
+	fixCtx := activity.ContextFor(fix, activity.ContextInput{Flow: "Ship", Names: map[string]string{"checks": "Checks", "build": "Build", "sec": "Security review"},
+		Ancestors: ancestors(build, join)})
+	after, err := activity.NewRun("build-2", "org-1", "project-1", "item-1", owner,
+		activity.Request{Runner: activity.Code, Location: activity.Cloud, InputDigest: "in", Flow: &nextRef}, &join)
+	require.NoError(t, err)
+	after.CreatedAt, after.UpdatedAt = at, at
+	review, err := activity.NewRun("review-1", "org-1", "project-1", "item-1", owner,
+		activity.Request{Runner: activity.Findings, Location: activity.Cloud, InputDigest: "in",
+			Policy: activity.Policy{RequiredChecks: []string{"ci"}}}, &join)
+	require.NoError(t, err)
+	require.True(t, review.ChecksPassed(), "a review after the group sees the revision's checks")
+	for _, run := range []*activity.Run{&sec, &deep, &cr, &notes} {
+		run.UpdatedAt = at
+	}
+
+	golden(t, "group_runtime", map[string]any{
+		"fan_out":                    fanOut,
+		"entry_ready":                entryReady,
+		"ready_after_sec":            afterSec,
+		"skipped_after_sec":          skippedAfterSec,
+		"join_run":                   join,
+		"join_evidence_digest":       join.EvidenceDigest(),
+		"join_next":                  next,
+		"join_stop":                  stop,
+		"next_round_ref":             nextRef,
+		"step_after_group":           fixCtx,
+		"run_after_group_cost":       after.Cost,
+		"review_after_group_outputs": review.Outputs,
+		"review_after_group_checks":  review.Checks,
+		"rendered_after_group":       activity.RenderFlowContext(fixCtx),
+	})
+}
+
+// ancestors is activity.ContextInput.Ancestors for a chain given oldest
+// first.
+func ancestors(chain ...activity.Run) []activity.Run {
+	out := slices.Clone(chain)
+	slices.Reverse(out)
+	return out
+}
+
+// single is the one follow-up of a command that starts exactly one.
+func single(s []activity.SuccessorRun, err error) (activity.SuccessorRun, error) {
+	if err != nil || len(s) != 1 {
+		return activity.SuccessorRun{}, cmp.Or(err, activity.ErrConflict)
+	}
+	return s[0], nil
+}
+
+// Group lifecycle (0.8.0): a stopped execution joins as failed with its
+// unstarted members skipped as stopped; parallel members share one budget
+// (Ceiling); a required member after an optional one is refused.
+func TestCompatGroupLifecycle(t *testing.T) {
+	r := groupRuntimeFlow(t)
+	buildRef, ok := r.RefVia("v1", "build", &activity.Run{ID: "plan-1", Runner: activity.Answer}, activity.Next)
+	require.True(t, ok)
+	build := activity.Run{ID: "build-1", Runner: activity.Code, State: activity.Submitted, OwnerID: "dev-1", Cost: 17, Flow: &buildRef}
+	member := func(id, node string, state activity.State, cost float64) activity.Run {
+		ref, ok := r.RefVia("v1", node, &build, activity.Next)
+		require.True(t, ok)
+		return activity.Run{ID: id, Runner: activity.Findings, State: state, OwnerID: "dev-1", PredecessorID: build.ID, Cost: cost,
+			Policy: activity.Policy{MaxCost: 20}, Flow: &ref}
+	}
+	sec, cr := member("sec-1", "sec", activity.Ready, 17), member("cr-1", "cr", activity.Ready, 17)
+	s, ok := activity.GroupExecution([]activity.Run{build, sec, cr}, build.ID)
+	require.True(t, ok)
+	ceiling := s.Ceiling(sec)
+
+	sec.State, sec.GroupStoppedBy = activity.Cancelled, "dev-1"
+	cr.State = activity.Cancelled
+	cr.GroupStoppedBy = "dev-1"
+	s, ok = activity.GroupExecution([]activity.Run{build, sec, cr}, build.ID)
+	require.True(t, ok)
+	require.True(t, s.Complete)
+	join, err := activity.NewJoin("join-1", s, nil)
+	require.NoError(t, err)
+	skipped := map[string]activity.SkipReason{}
+	for _, m := range s.Members {
+		if m.Skipped {
+			skipped[m.Node] = m.SkipReason
+		}
+	}
+
+	g := flow.Graph{Start: "a", Nodes: []flow.Node{
+		{Key: "grp", Type: flow.NodeGroup, Body: []string{"a1", "a2"}},
+		{Key: "a1", Type: flow.NodeAgent, Skill: "sec", Optional: true},
+		{Key: "a2", Type: flow.NodeAgent, Skill: "cr", After: "a1"},
+		{Key: "a", Type: flow.NodeAgent, Skill: builtin.ID(activity.Answer)},
+		{Key: "end", Type: flow.NodeEnd},
+	}, Edges: []flow.Edge{
+		{From: "a", To: "grp", On: activity.OutcomeDone, Start: flow.ModeAsk},
+		{From: "grp", To: "end", On: activity.OutcomeDone},
+	}}
+	resolved, issues := g.Resolve(func(id string) (skill.Result, bool) { return skill.ResultFindings, true })
+	require.Empty(t, issues)
+	var refused flow.Issues
+	require.ErrorAs(t, resolved.Validate(flow.Options{}), &refused)
+
+	golden(t, "group_lifecycle", map[string]any{
+		"ceiling_first_member": ceiling,
+		"stopped_join":         join.Join,
+		"stopped_outcome":      join.Outcome(),
+		"stopped_skipped":      skipped,
+		"optional_order_code":  refused[0].Code,
 	})
 }

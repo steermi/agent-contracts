@@ -83,7 +83,7 @@ func TestFailedCheckRound(t *testing.T) {
 	auto, ok := red.AutoHop()
 	assert.True(t, ok)
 	assert.Equal(t, "build", auto.Node)
-	spawn, err := red.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 1})
+	spawn, err := single(red.Successor(owner, activity.Command{Type: activity.Next, ExpectedVersion: 1}))
 	kind := spawn.Runner
 	require.NoError(t, err)
 	assert.Equal(t, activity.Code, kind)

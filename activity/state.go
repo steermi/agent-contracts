@@ -124,14 +124,15 @@ const ProviderVerified = "provider_verified"
 type CommandType string
 
 const (
-	Continue       CommandType = "continue"
-	Confirm        CommandType = "confirm"
-	Retry          CommandType = "retry"
-	Start          CommandType = "start"
-	Clarify        CommandType = "clarify"
-	TakeLocal      CommandType = "take_local"
-	ResumeCloud    CommandType = "resume_cloud"
-	Handoff        CommandType = "handoff"
+	Continue    CommandType = "continue"
+	Confirm     CommandType = "confirm"
+	Retry       CommandType = "retry"
+	Start       CommandType = "start"
+	Clarify     CommandType = "clarify"
+	TakeLocal   CommandType = "take_local"
+	ResumeCloud CommandType = "resume_cloud"
+	// HandoffRun parks a local run until it is resumed (wire "handoff").
+	HandoffRun     CommandType = "handoff"
 	Fail           CommandType = "fail"
 	Cancel         CommandType = "cancel"
 	Submit         CommandType = "submit"
@@ -171,9 +172,22 @@ const (
 	// the Feedback of the step the hop starts.
 	ApproveStep        CommandType = "approve_step"
 	RequestStepChanges CommandType = "request_step_changes"
+	// StopGroup is a person stopping a group execution ("Stop the group"):
+	// the host applies it to every open member (GroupState.Open; each
+	// cancelled and marked with the person, Run.GroupStoppedBy) once
+	// GroupState.Check admits it. A stopped execution starts no member and
+	// joins as failed once the started members finished. Cancel on one
+	// member only fails its lane.
+	StopGroup CommandType = "stop_group"
+	// ResumeGroup is the run owner starting the members of a group
+	// execution whose progress stalled (GroupState.Check). It changes no
+	// run itself: the host starts the ready members (Apply refuses it).
+	ResumeGroup CommandType = "resume_group"
 	// MaxFindingNoteRunes bounds a person's note on a finding: a
 	// DismissFinding reason or a ResolveFinding text.
 	MaxFindingNoteRunes = 600
+	// MaxHandoffNoteRunes bounds Run.HandoffNote.
+	MaxHandoffNoteRunes = 1000
 	// MaxRunIDBytes bounds a run id a request refers to (LinkedFromID).
 	MaxRunIDBytes = 128
 	// Internal commands; never accepted from an API caller.
@@ -189,7 +203,7 @@ const (
 // Public reports whether API callers may send the command.
 func (t CommandType) Public() bool {
 	switch t {
-	case CloseMeeting, StopMeetingTurn, Continue, Confirm, Retry, Clarify, TakeLocal, ResumeCloud, Cancel, Submit, SubmitFindings, Decide, Revise, Next, ApplyFixes, Refine, DismissFinding, ResolveFinding, SetStepMode, ApproveStep, RequestStepChanges:
+	case CloseMeeting, StopMeetingTurn, Continue, Confirm, Retry, Clarify, TakeLocal, ResumeCloud, Cancel, Submit, SubmitFindings, Decide, Revise, Next, ApplyFixes, Refine, DismissFinding, ResolveFinding, SetStepMode, ApproveStep, RequestStepChanges, StopGroup, ResumeGroup:
 		return true
 	}
 	return false
@@ -325,6 +339,23 @@ type Run struct {
 	DroppedFindings int `json:"dropped_findings,omitempty"`
 	// Assumptions the run made where its sources were silent (Submit).
 	Assumptions []string `json:"assumptions,omitempty"`
+	// HandoffNote is the run's note to the next step (Submit,
+	// SubmitFindings; ≤ MaxHandoffNoteRunes): what it should know that the
+	// outputs do not say. Model output: hosts give it to later steps as
+	// data (Handoff).
+	HandoffNote string `json:"handoff_note,omitempty"`
+	// Verdicts are a findings run's judgements of the upstream findings it
+	// was handed (SubmitFindings); LaneFindings applies them.
+	Verdicts []FindingVerdict `json:"verdicts,omitempty"`
+	// Join is set on a group's join run only (NewJoin, FlowRef.IsJoin):
+	// the group's outcome, members, lane dismissals and answers. The rest
+	// of the result is the run's own Findings, Outputs, Checks and Cost.
+	Join *Join `json:"join,omitempty"`
+	// GroupStoppedBy is the person who stopped the run's group execution
+	// (a user id), set by StopGroup on the members it cancelled.
+	// GroupStateOf reads an execution whose current attempts carry it as
+	// stopped: no member starts and it joins as failed.
+	GroupStoppedBy string `json:"group_stopped_by,omitempty"`
 	// Tried is the run's own one-line account of its approach (Submit,
 	// SubmitFindings; ≤ MaxLoopTextRunes). A label for people and later loop
 	// rounds, never an input to a stop.
@@ -391,6 +422,10 @@ type Request struct {
 	// SuccessorRun.StepMode, which carries the chain's.
 	StepMode StepMode `json:"step_mode,omitempty"`
 	Policy   Policy   `json:"-"`
+	// Start makes a follow-up (parent set) ready at once instead of a
+	// suggestion: SuccessorRun.Start, adjusted by PlaceMembers. Hosts set
+	// it only from those, never from a caller.
+	Start bool `json:"-"`
 }
 
 // Command is one change a caller asks of a run (Run.Apply) or a follow-up
@@ -415,9 +450,14 @@ type Command struct {
 	Summary           string         `json:"summary,omitempty"`
 	Assumptions       []string       `json:"assumptions,omitempty"`
 	Tried             string         `json:"tried,omitempty"`
-	Decision          DecisionKind   `json:"decision,omitempty"`
-	EvidenceDigest    string         `json:"evidence_digest,omitempty"`
-	Reason            string         `json:"reason,omitempty"`
+	// HandoffNote is what the next step should know (Submit,
+	// SubmitFindings; ≤ MaxHandoffNoteRunes).
+	HandoffNote string `json:"handoff_note,omitempty"`
+	// Verdicts judge upstream findings (SubmitFindings, FindingVerdict).
+	Verdicts       []FindingVerdict `json:"verdicts,omitempty"`
+	Decision       DecisionKind     `json:"decision,omitempty"`
+	EvidenceDigest string           `json:"evidence_digest,omitempty"`
+	Reason         string           `json:"reason,omitempty"`
 	// FindingID names the finding a DismissFinding command sets aside or a
 	// ResolveFinding command answers.
 	FindingID string `json:"finding_id,omitempty"`
@@ -433,7 +473,8 @@ type Command struct {
 	Location Location `json:"location,omitempty"`
 	// Internal payloads, never decoded from API bodies.
 	// Facts are the host's facts about the run for this command
-	// (HostFacts); only step decisions read them.
+	// (HostFacts): step decisions, a resume and a findings submission
+	// read them.
 	Facts   HostFacts `json:"-"`
 	Blocker Blocker   `json:"-"`
 	// BlockerDetail travels with Blocker on Interrupt (Run.BlockerDetail).
@@ -531,10 +572,10 @@ func NewRun(id, org, project, item string, a Actor, q Request, parent *Run) (Run
 	case r.Round >= 3 && q.Location == Cloud && (r.Flow == nil || r.Flow.Loop == nil):
 		// Inside a quality loop its MaxIterations bounds the rounds instead.
 		r.State, r.Blocker = Waiting, BlockerReassessment
-	case a.Purpose == PurposeFlow:
-		// An automatic hop starts without a confirmation. Successor's guard
-		// (flowGuard: AutoHop) admitted it and placed it on the hop's
-		// location; NewRun takes that placement as given.
+	case q.Start:
+		// The contract placed the follow-up to start without a
+		// confirmation (SuccessorRun.Start: an automatic hop, a cloud
+		// member of a group); NewRun takes that placement as given.
 		r.State = Ready
 	}
 	return r, nil
@@ -580,6 +621,13 @@ func (r Run) AcceptsFollowUp() bool {
 func (r Run) Terminal() bool {
 	return r.State == Cancelled || r.State == Failed || r.State == Completed
 }
+
+// FinishedStates are the states in which a run's work is done: handed in
+// (Submitted) or ended (terminal). Hosts that record finish times use it.
+var FinishedStates = []State{Submitted, Completed, Failed, Cancelled}
+
+// Finished reports whether the run's work is done (FinishedStates).
+func (r Run) Finished() bool { return slices.Contains(FinishedStates, r.State) }
 func (r Run) EvidenceDigest() string {
 	return Digest(struct {
 		Input          string
@@ -587,7 +635,46 @@ func (r Run) EvidenceDigest() string {
 		Checks         []Check
 		Findings       []Finding
 		Recommendation Recommendation
-	}{r.InputDigest, r.Outputs, r.Checks, evidenceFindings(r.Findings), r.Recommendation})
+		// Verdicts decide what later steps work from; omitted when none,
+		// so digests of runs without verdicts are unchanged.
+		Verdicts []FindingVerdict `json:",omitempty"`
+		// Join is a join run's group record; omitted on every other run,
+		// so their digests are unchanged.
+		Join *joinEvidence `json:",omitempty"`
+	}{r.InputDigest, r.Outputs, r.Checks, evidenceFindings(r.Findings), r.Recommendation, r.Verdicts, r.joinEvidence()})
+}
+
+// joinEvidence is what a join run's evidence digest covers of its group
+// record besides its findings, outputs and checks: the outcome, the lane
+// dismissals (without people's notes, like evidenceFindings) and each
+// member's run and outcome. Cost and answers' wording are not evidence.
+type joinEvidence struct {
+	Outcome   Outcome
+	Dismissed []DismissedFinding
+	Members   []joinMemberEvidence
+}
+
+type joinMemberEvidence struct {
+	Node    string
+	RunID   string
+	Outcome Outcome
+	Skipped bool
+}
+
+func (r Run) joinEvidence() *joinEvidence {
+	j := r.Join
+	if j == nil {
+		return nil
+	}
+	e := &joinEvidence{Outcome: j.Outcome}
+	for _, d := range j.Dismissed {
+		d.Finding = d.withoutNotes()
+		e.Dismissed = append(e.Dismissed, d)
+	}
+	for _, m := range j.Members {
+		e.Members = append(e.Members, joinMemberEvidence{m.Node, m.RunID, m.Outcome, m.Skipped})
+	}
+	return e
 }
 
 func Digest(v any) string {
@@ -618,30 +705,63 @@ func (r Run) HumanAccepted() bool {
 // Successor validates a command that starts a follow-up run and returns the
 // follow-up: runner, location and step mode, decided in one pass. The
 // coordinator resolves its inputs and creates it.
-func (r Run) Successor(a Actor, c Command) (SuccessorRun, error) {
+//
+// A hop into a group starts one follow-up per lane head ready at entry
+// (GroupStateOf with no members yet, so Policy.MaxParallel bounds them),
+// in the group's body order, each on its member's node; every other
+// command starts exactly one. Retry and Refine of a group member stay on
+// its node (RefVia keeps its execution). Members start as members do
+// (SuccessorRun.Start); hosts apply PlaceMembers under their lock. A hop
+// that starts no step (an approval, a status, an end) or no rework hop is
+// ErrValidation: nothing to start.
+func (r Run) Successor(a Actor, c Command) ([]SuccessorRun, error) {
 	if !c.Type.spawns() {
-		return SuccessorRun{}, ErrValidation
+		return nil, ErrValidation
 	}
 	if c.ExpectedVersion != r.Version {
-		return SuccessorRun{}, ErrStale
+		return nil, ErrStale
 	}
 	if err := r.guard(a, c); err != nil {
-		return SuccessorRun{}, err
+		return nil, err
 	}
+	var hop FlowHop
 	switch c.Type {
-	case Retry:
-		return r.successorRun(a, c, r.Runner, FlowHop{}), nil
-	case Refine:
-		if f := strings.TrimSpace(c.Reason); f == "" || utf8.RuneCountInString(f) > MaxFeedbackRunes {
-			return SuccessorRun{}, ErrValidation
+	case Retry, Refine:
+		if f := strings.TrimSpace(c.Reason); c.Type == Refine && (f == "" || utf8.RuneCountInString(f) > MaxFeedbackRunes) {
+			return nil, ErrValidation
 		}
-		return r.successorRun(a, c, r.Runner, FlowHop{}), nil
+		s := r.successorRun(a, c, r.Runner, FlowHop{})
+		if r.Flow != nil {
+			s.Node = r.Flow.Node
+		}
+		if r.Flow.IsMember() {
+			s = s.member()
+		}
+		return []SuccessorRun{s}, nil
 	case ApplyFixes:
-		hop, _ := r.reworkHop()
-		return r.successorRun(a, c, hop.Runner, hop), nil
+		hop, _ = r.reworkHop()
+	default:
+		hop, _, _ = r.FlowNext()
 	}
-	hop, _, _ := r.FlowNext()
-	return r.successorRun(a, c, hop.Runner, hop), nil
+	if hop.Runner == "" {
+		return nil, ErrValidation
+	}
+	if hop.Group == nil {
+		s := r.successorRun(a, c, hop.Runner, hop)
+		s.Node = hop.Node
+		return []SuccessorRun{s}, nil
+	}
+	heads := r.entryHeads(hop)
+	if len(heads) == 0 {
+		return nil, ErrConflict
+	}
+	out := make([]SuccessorRun, 0, len(heads))
+	for _, m := range heads {
+		s := r.successorRun(a, c, m.Runner, m.FlowHop)
+		s.Node = m.Node
+		out = append(out, s.member())
+	}
+	return out, nil
 }
 
 // Apply validates before changing the snapshot. Persistence and idempotency are
@@ -721,7 +841,7 @@ func (r *Run) apply(a Actor, c Command) error {
 		if c.Type == ResumeCloud {
 			r.Location = Cloud
 		}
-	case Handoff:
+	case HandoffRun:
 		r.State, r.Blocker = Waiting, BlockerAwaitingResume
 	case Interrupt:
 		if c.Blocker == "" || !c.BlockerDetail.Explains(c.Blocker) {
@@ -743,6 +863,8 @@ func (r *Run) apply(a Actor, c Command) error {
 		}
 	case Cancel:
 		r.State = Cancelled
+	case StopGroup:
+		r.State, r.GroupStoppedBy = Cancelled, a.UserID
 	case Submit:
 		return r.submit(c)
 	case SubmitFindings:
@@ -764,11 +886,21 @@ func (r *Run) apply(a Actor, c Command) error {
 		if r.ContradictsApprove(c) {
 			return fmt.Errorf("%w: approve contradicts a finding rated %s or above; recommend changes_requested, or lower the severity of findings that do not block", ErrValidation, r.BlockingSeverity())
 		}
-		r.Findings = findings
+		verdicts, err := cleanVerdicts(c.Verdicts, c.Facts.UpstreamFindingIDs, findings)
+		if err != nil {
+			return err
+		}
 		tried, err := cleanTried(c.Tried)
 		if err != nil {
 			return err
 		}
+		note, err := cleanHandoffNote(c.HandoffNote)
+		if err != nil {
+			return err
+		}
+		r.Findings = findings
+		r.Verdicts = verdicts
+		r.HandoffNote = note
 		r.Tried = tried
 		r.DroppedFindings = c.DroppedFindings
 		r.Summary = c.Summary

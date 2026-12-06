@@ -119,6 +119,8 @@ func TestCapabilitiesOnlyNarrow(t *testing.T) {
 	got := valid().Capabilities(base)
 	assert.True(t, got.Allows("list_pull_requests"))
 	assert.True(t, got.Allows("submit_activity_outputs"), "essential tools stay")
+	assert.True(t, got.Allows(activity.ReadStepResultTool), "flow runs keep reading earlier steps")
+	assert.False(t, valid().Capabilities(activity.CapabilitiesFor("", "project")).Allows(activity.ReadStepResultTool), "essential tools are never added")
 	assert.False(t, got.Allows("create_work_items"))
 	// No tool list keeps the base set.
 	s := valid()
@@ -270,4 +272,12 @@ func TestSkillSources(t *testing.T) {
 	assert.True(t, s.WantsSource(skill.SourceRelatedDocs))
 	assert.Empty(t, valid().Sources(), "the key is optional")
 	assert.False(t, valid().WantsSource(skill.SourceRelatedDocs))
+}
+
+func TestSkillContext(t *testing.T) {
+	doc := "---\nname: check\ndescription: Check docs\nmetadata:\n  steermi-result: findings\n  steermi-context: path-full, siblings-off, inputs-summary\n---\n# Check\nDo it.\n"
+	s := skill.Skill{Files: []skill.File{{Path: "SKILL.md", Content: doc}}}
+	require.NoError(t, s.Validate(), "unknown tokens are ignored, never refused")
+	assert.Equal(t, activity.ContextSettings{Inputs: activity.ContextSummary, Siblings: activity.ContextOff}, s.Context())
+	assert.Equal(t, activity.ContextSettings{}, valid().Context(), "the key is optional")
 }

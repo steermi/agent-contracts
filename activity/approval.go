@@ -144,7 +144,9 @@ func (r Run) FlowStages() []FlowStage { return r.flowPath().stages }
 
 // HostFacts are what the host knows, at the time of one call, about one run
 // and the person acting on it that the run itself cannot hold. Only step
-// decisions (ApproveStep, RequestStepChanges) read them. Hosts resolve them
+// decisions (ApproveStep, RequestStepChanges), a group's resume
+// (ResumeGroup, GroupStalled) and a findings submission
+// (UpstreamFindingIDs) read them. Hosts resolve them
 // per run and pass them with the call (Command.Facts for Apply and
 // Successor, AllowedCommands' facts); the zero value is "nothing known in
 // the person's favour, nothing fences", so hosts that never resolve them
@@ -158,6 +160,14 @@ type HostFacts struct {
 	ProjectWriter bool
 	// Fence is what makes a decision at the run's approval node moot.
 	Fence DecisionFence
+	// GroupStalled: the host's progress of the run's group execution
+	// paused or failed while members wait to start (GroupState.Check:
+	// ResumeGroup is offered only then).
+	GroupStalled bool
+	// UpstreamFindingIDs: on SubmitFindings, the ids of the findings the
+	// run was handed (UpstreamOf its chain). Verdicts may name only these;
+	// nil refuses every verdict.
+	UpstreamFindingIDs []string
 }
 
 // DecisionFence is what the host knows makes a decision at a run's approval

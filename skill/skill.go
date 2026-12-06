@@ -63,8 +63,9 @@ var (
 	filePathRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
 	fileExts   = []string{".md", ".txt", ".json", ".yaml", ".yml", ".csv"}
 	// essential tools stay available to every skill of the runner, whatever
-	// its tool list says: without them the run cannot finish or ask.
-	essential = []string{"ask_questions", "manage_todo_list", "read_skill_file", "report_instruction_conflict", "submit_activity_outputs", "submit_review_findings"}
+	// its tool list says: without them the run cannot finish or ask, or
+	// read the earlier steps its flow_context points to (read_step_result).
+	essential = []string{"ask_questions", "manage_todo_list", "read_skill_file", "report_instruction_conflict", "submit_activity_outputs", "submit_review_findings", activity.ReadStepResultTool}
 )
 
 // Manifest is the SKILL.md front matter.

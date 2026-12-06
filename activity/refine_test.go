@@ -19,7 +19,7 @@ func TestRefineSpawnsSameStepWithFeedback(t *testing.T) {
 	require.Contains(t, r.AllowedCommands(owner, HostFacts{}), Refine)
 	require.Equal(t, "plan", r.SuccessorNode(Refine))
 
-	spawn, err := r.Successor(owner, Command{Type: Refine, ExpectedVersion: 2, Reason: "RIDE is a cycling game, not motorsport."})
+	spawn, err := single(r.Successor(owner, Command{Type: Refine, ExpectedVersion: 2, Reason: "RIDE is a cycling game, not motorsport."}))
 	kind := spawn.Runner
 	require.NoError(t, err)
 	require.Equal(t, Answer, kind)

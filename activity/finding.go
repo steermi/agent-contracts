@@ -1,7 +1,10 @@
 package activity
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -95,6 +98,43 @@ type Finding struct {
 	// from the loop ledger.
 	Expected string `json:"expected,omitempty"`
 	Observed string `json:"observed,omitempty"`
+	// Fingerprint identifies the finding across runs (FindingFingerprint:
+	// severity, location and wording); SubmitFindings always computes it,
+	// overwriting any submitted value.
+	// Lanes and group results dedupe by it (LaneFindings).
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Supersedes names the upstream findings this one replaces: each id has
+	// a refined verdict in the same submission (FindingVerdict).
+	Supersedes []string `json:"supersedes,omitempty"`
+	// Sources and Advisory are set on a group's join run only (NewJoin):
+	// the member runs that reported the finding, and whether only optional
+	// lanes hold it (an advisory finding never blocks: LoopPolicy.blocks).
+	// A submission never sets them (Finding.submitted).
+	Sources  []string `json:"sources,omitempty"`
+	Advisory bool     `json:"advisory,omitempty"`
+}
+
+// FindingFingerprint identifies one finding by severity, normalized
+// location and wording (the per-finding key of Fingerprint), independently
+// of its id, notes and the run that found it: two reviews reporting the same
+// problem the same way share it.
+func FindingFingerprint(f Finding) string {
+	sum := sha256.Sum256([]byte(findingKey(f)))
+	return hex.EncodeToString(sum[:])
+}
+
+// findingKey is what Fingerprint and FindingFingerprint compare.
+func findingKey(f Finding) string {
+	return string(f.Severity) + "|" + strings.ToLower(strings.TrimSpace(f.Location)) + "|" + strings.ToLower(strings.Join(strings.Fields(f.Description), " "))
+}
+
+// fingerprint is the finding's stored fingerprint, computed for findings
+// submitted before it existed.
+func (f Finding) fingerprint() string {
+	if f.Fingerprint != "" {
+		return f.Fingerprint
+	}
+	return FindingFingerprint(f)
 }
 
 // FindingSuggestion proposes a fix: an action, an optional markdown patch for
@@ -107,6 +147,11 @@ type FindingSuggestion struct {
 
 // Finding reference limits.
 const (
+	// MaxSupersedes bounds the upstream findings one finding replaces.
+	MaxSupersedes = 16
+	// MaxFindingIDBytes bounds a finding id named by Supersedes or a
+	// verdict.
+	MaxFindingIDBytes            = 128
 	MaxFindingQuoteRunes         = 400
 	MaxFindingPatchBytes         = 8 * 1024
 	MaxFindingRationaleRunes     = 600
@@ -145,6 +190,10 @@ var (
 // notes). The suggestion is copied, never changed in place.
 func (f Finding) submitted() Finding {
 	f = f.withoutNotes()
+	f.Sources, f.Advisory = nil, false
+	// The contract computes the fingerprint; a submitted one is never
+	// trusted (it would decide dedupe across a lane or group).
+	f.Fingerprint = FindingFingerprint(f)
 	if s := f.Suggestion; s != nil && s.MarkdownPatch != "" && !slices.Contains(patchActions, s.Action) {
 		c := *s
 		c.MarkdownPatch = ""
@@ -168,6 +217,14 @@ func (f Finding) validateReference() error {
 	}
 	for _, q := range []string{f.SubjectQuote, f.TargetQuote} {
 		if !utf8.ValidString(q) || utf8.RuneCountInString(q) > MaxFindingQuoteRunes {
+			return ErrValidation
+		}
+	}
+	if len(f.Supersedes) > MaxSupersedes {
+		return ErrValidation
+	}
+	for i, id := range f.Supersedes {
+		if id == "" || len(id) > MaxFindingIDBytes || slices.Contains(f.Supersedes[:i], id) {
 			return ErrValidation
 		}
 	}
@@ -223,7 +280,9 @@ func (f Finding) awaitsAnswer() bool { return f.isDecision() && f.Resolution == 
 
 // OpenDecisions counts the decide findings still waiting for a person.
 // While any waits the run may not hand off or be decided on (locksNotes):
-// no Next, ApplyFixes, automatic hop (AutoHop), Decide or step decision.
+// no Next, ApplyFixes, automatic hop (AutoHop), Decide or step decision. A
+// group's join run counts the union's (its own findings): people answer
+// and dismiss them there.
 func (r Run) OpenDecisions() int {
 	n := 0
 	for _, f := range r.Findings {
@@ -237,4 +296,6 @@ func (r Run) OpenDecisions() int {
 // asksDecisions reports whether the run's findings asked a person to
 // decide anything (asksDecision; answered, dismissed or not). Such a run
 // never hands off on its own: a person starts the hop (AutoHop).
-func (r Run) asksDecisions() bool { return slices.ContainsFunc(r.Findings, Finding.asksDecision) }
+func (r Run) asksDecisions() bool {
+	return slices.ContainsFunc(r.Findings, Finding.asksDecision)
+}
