@@ -14,8 +14,10 @@ const (
 	DefaultStallRounds = 2
 	maxNameLength      = 80
 	// MaxNoteLength bounds an approval node's note (characters).
-	MaxNoteLength  = 500
-	maxCheckLength = 100
+	MaxNoteLength = 500
+	// MaxNotifyTextLength bounds a notify node's text (0.9.0).
+	MaxNotifyTextLength = 500
+	maxCheckLength      = 100
 )
 
 // Limits are the configurable graph size limits.

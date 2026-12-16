@@ -1,0 +1,3 @@
+# Synthetic compat vector: hash_secret = locallaunch.HashSecret("std_synthetic")
+# (compat_test.go), not a credential.
+78a85efa858b8a8a305f63b8caece34dac8a5cdf:testdata/compat/locallaunch.json:generic-api-key:11

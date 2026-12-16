@@ -138,7 +138,7 @@ func (g Resolved) RefVia(versionID, key string, from *activity.Run, via activity
 	}
 	ref := activity.FlowRef{VersionID: versionID, Node: key}
 	if from != nil && from.Flow != nil && from.Flow.VersionID == versionID {
-		ref.Rule, ref.Arm = from.Flow.Rule, from.Flow.Arm
+		ref.Rule, ref.Arm, ref.Slug = from.Flow.Rule, from.Flow.Arm, from.Flow.Slug
 	}
 	// A group member pins no hops: its group's exits ride on its group.
 	group, inGroup := g.GroupOf(key)

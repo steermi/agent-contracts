@@ -54,6 +54,9 @@ const (
 	NodeApproval NodeType = "approval"
 	// NodeStatus sets the work item status when reached.
 	NodeStatus NodeType = "status"
+	// NodeNotify posts to a chat channel when reached and continues on its
+	// done edge, like a status node (0.9.0).
+	NodeNotify NodeType = "notify"
 	// NodeEnd ends the flow.
 	NodeEnd NodeType = "end"
 )
@@ -67,7 +70,7 @@ var (
 	Categories = []string{"backlog", "todo", "in_progress", "in_review", "done", "cancelled"}
 	itemTypes  = []string{"*", "story", "task", "bug", "epic"}
 	modes      = []string{ModeOff, ModeAsk, ModeAuto}
-	nodeTypes  = []NodeType{NodeAgent, NodeLoop, NodeGroup, NodeApproval, NodeStatus, NodeEnd}
+	nodeTypes  = []NodeType{NodeAgent, NodeLoop, NodeGroup, NodeApproval, NodeStatus, NodeNotify, NodeEnd}
 )
 
 // Subjects a flow runs on (Graph.Subject); the values are skill subjects.
@@ -139,6 +142,10 @@ type Node struct {
 	Context *activity.ContextSettings `json:"context,omitempty"`
 	// Status: the status set on arrival.
 	Status *activity.StatusTarget `json:"status,omitempty"`
+	// Notify (notify nodes): the chat channel posted to on arrival (a slot
+	// or a channel id, Node unset) and the author's optional text, at most
+	// MaxNotifyTextLength characters.
+	Notify *activity.NotifyTarget `json:"notify,omitempty"`
 	// Required nodes cannot be removed or changed by narrower scopes.
 	Required bool `json:"required,omitempty"`
 }
@@ -295,6 +302,9 @@ func (g Graph) Next(from string, on activity.Outcome) (Edge, bool) {
 // revision, so it has that outcome only while it requires human acceptance
 // (Requires.Acceptance); Validate refuses the edge otherwise.
 func (r Resolved) Outcomes(n Node) []activity.Outcome {
+	if n.Type.passThrough() {
+		return []activity.Outcome{activity.OutcomeDone}
+	}
 	switch n.Type {
 	case NodeAgent:
 		switch r.Runner(n.Key) {
@@ -317,8 +327,6 @@ func (r Resolved) Outcomes(n Node) []activity.Outcome {
 	case NodeApproval:
 		// A person's decision; a node with neither edge is a plain hand-off.
 		return []activity.Outcome{activity.OutcomeApproved, activity.OutcomeChangesRequested}
-	case NodeStatus:
-		return []activity.Outcome{activity.OutcomeDone}
 	}
 	return nil
 }
@@ -407,6 +415,9 @@ func (g Resolved) Validate(opt Options) error {
 		if n.Type != NodeStatus && n.Status != nil {
 			add("", n.Key, "status", "only status nodes set a status")
 		}
+		if n.Type != NodeNotify && n.Notify != nil {
+			add("", n.Key, "notify", "only notify nodes post to a channel")
+		}
 		switch {
 		case n.Note != "" && n.Type != NodeApproval:
 			add("", n.Key, "note", "only hand-offs to a person have a note")
@@ -452,6 +463,8 @@ func (g Resolved) Validate(opt Options) error {
 			case n.Status.StatusID != "" && !opt.AllowStatusIDs:
 				add("", n.Key, "status", "team statuses can only be used in team or project flows")
 			}
+		case NodeNotify:
+			validateNotify(n, doc, add)
 		}
 		if n.Type == NodeAgent {
 			g.validatePageTriggers(n, doc, pageTriggers, add)
@@ -646,10 +659,10 @@ func (g Resolved) validateEdges(keys map[string]Node, member, groupOf map[string
 	}
 	adj := map[string][]string{}
 	// decisions holds the paths that run no step: from an approval or
-	// status node to the next approval or status node. A cycle there is a
-	// decision that leads only back to a decision.
+	// pass-through node to the next one. A cycle there is a decision that
+	// leads only back to a decision.
 	decisions := map[string][]string{}
-	passive := func(k string) bool { return keys[k].Type == NodeApproval || keys[k].Type == NodeStatus }
+	passive := func(k string) bool { return keys[k].Type == NodeApproval || keys[k].Type.passThrough() }
 	for _, e := range g.Edges {
 		a, b := rep(e.From), rep(e.To)
 		if a != b && keys[e.From].Type != NodeApproval {
@@ -772,16 +785,13 @@ func (g Resolved) hop(e Edge, passed []string) activity.FlowHop {
 			return hop
 		}
 		again := slices.Contains(passed, n.Key)
-		switch n.Type {
-		case NodeStatus:
+		if n.Type.passThrough() {
 			if again {
 				hop.Stop = n.Key
 				return hop
 			}
 			passed = append(slices.Clip(passed), n.Key)
-			if n.Status != nil {
-				hop.Statuses = append(hop.Statuses, *n.Status)
-			}
+			pinArrival(n, &hop)
 			next, ok := g.Next(n.Key, activity.OutcomeDone)
 			if !ok {
 				hop.Stop = n.Key
@@ -789,6 +799,8 @@ func (g Resolved) hop(e Edge, passed []string) activity.FlowHop {
 			}
 			e, hop.Auto = next, next.Auto()
 			continue
+		}
+		switch n.Type {
 		case NodeEnd:
 			hop.Stop = n.Key
 			return hop

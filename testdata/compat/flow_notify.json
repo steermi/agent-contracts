@@ -1,0 +1,149 @@
+{
+  "failed_hop": {
+    "notifies": [
+      {
+        "node": "alert",
+        "slot": "default",
+        "text": "Review failed."
+      }
+    ],
+    "stop": "owner",
+    "approval": true,
+    "stop_name": "Needs a decision"
+  },
+  "graph": {
+    "start": "plan",
+    "nodes": [
+      {
+        "key": "plan",
+        "type": "agent",
+        "name": "Plan",
+        "skill": "steermi:plan",
+        "requires": {}
+      },
+      {
+        "key": "quality",
+        "type": "loop",
+        "name": "Build and review",
+        "requires": {},
+        "body": [
+          "build",
+          "review"
+        ],
+        "loop": {
+          "max_iterations": 3,
+          "stop_below": "high",
+          "stall_rounds": 2,
+          "stall_match": "location",
+          "advance": "auto"
+        }
+      },
+      {
+        "key": "build",
+        "type": "agent",
+        "name": "Build",
+        "skill": "steermi:build",
+        "requires": {},
+        "triggers": [
+          {
+            "from_status": "todo",
+            "to_status": "in_progress",
+            "item_type": "*",
+            "mode": "ask"
+          }
+        ]
+      },
+      {
+        "key": "review",
+        "type": "agent",
+        "name": "Review",
+        "skill": "steermi:review",
+        "requires": {},
+        "location": "cloud",
+        "triggers": [
+          {
+            "from_status": "in_progress",
+            "to_status": "in_review",
+            "item_type": "*",
+            "mode": "ask"
+          }
+        ]
+      },
+      {
+        "key": "in_review",
+        "type": "status",
+        "name": "In review",
+        "requires": {},
+        "status": {
+          "category": "in_review"
+        }
+      },
+      {
+        "key": "owner",
+        "type": "approval",
+        "name": "Needs a decision",
+        "requires": {}
+      },
+      {
+        "key": "end",
+        "type": "end",
+        "name": "End",
+        "requires": {}
+      },
+      {
+        "key": "alert",
+        "type": "notify",
+        "name": "Tell the team",
+        "requires": {},
+        "notify": {
+          "slot": "default",
+          "text": "Review failed."
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "plan",
+        "to": "quality",
+        "on": "done",
+        "start": "ask"
+      },
+      {
+        "from": "build",
+        "to": "review",
+        "on": "done"
+      },
+      {
+        "from": "review",
+        "to": "build",
+        "on": "changes_requested"
+      },
+      {
+        "from": "review",
+        "to": "in_review",
+        "on": "approved"
+      },
+      {
+        "from": "review",
+        "to": "alert",
+        "on": "failed"
+      },
+      {
+        "from": "quality",
+        "to": "owner",
+        "on": "exhausted"
+      },
+      {
+        "from": "in_review",
+        "to": "end",
+        "on": "done"
+      },
+      {
+        "from": "alert",
+        "to": "owner",
+        "on": "done"
+      }
+    ]
+  },
+  "graph_digest": "799a4d1518d77d8b468d0fc6b44ffbd7d9aa4d0d014665064311e931f2261abd"
+}

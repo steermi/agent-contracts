@@ -55,6 +55,22 @@ type StatusTarget struct {
 	StatusID string `json:"status_id,omitempty"`
 }
 
+// NotifyTarget is a flow notify node: post a message to a chat channel
+// when the flow passes it. The channel is a slot (resolved by the host
+// nearest-wins from the run's scope, e.g. "default") or one channel id;
+// Text is the flow author's optional line, shown above the host's own
+// summary of the run.
+type NotifyTarget struct {
+	ChannelRef
+	Text string `json:"text,omitempty"`
+}
+
+// FlowNotify is a notify node a hop passed: the node's key and its target.
+type FlowNotify struct {
+	Node string `json:"node"`
+	NotifyTarget
+}
+
 // FlowHop is where an outcome leads, resolved from the pinned flow version
 // when the run was created: the status nodes passed (applied on arrival),
 // then the next agent step, or a stop.
@@ -68,6 +84,10 @@ type FlowHop struct {
 	Auto bool `json:"auto,omitempty"`
 	// Statuses are set when the hop is reached, in order.
 	Statuses []StatusTarget `json:"statuses,omitempty"`
+	// Notifies are the chat posts of the notify nodes the hop passed, in
+	// order: the host queues one message per entry when the hop is reached
+	// (0.9.0).
+	Notifies []FlowNotify `json:"notifies,omitempty"`
 	// Stop names the end or approval node the hop ends at.
 	Stop string `json:"stop,omitempty"`
 	// Approval: the hop ends at a person's decision.
@@ -259,6 +279,12 @@ type FlowRef struct {
 	// same version carry them (flow.Resolved.Ref).
 	Rule string `json:"rule,omitempty"`
 	Arm  string `json:"arm,omitempty"`
+	// Slug is the host's slug of the flow the version belongs to, pinned
+	// when the chain's first run was placed and carried by successors on
+	// the same version (flow.Resolved.Ref), so the host can name and filter
+	// the run's flow without reading it again (0.9.0). Reporting only, like
+	// Rule and Arm.
+	Slug string `json:"slug,omitempty"`
 	// Group places the run in one execution of a group: a member (Node is
 	// the member's node; it pins no Hops, its group's exits ride on
 	// Group.Exits) or the group's join run (Node is the group node; its

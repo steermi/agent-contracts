@@ -1053,3 +1053,23 @@ func TestCompatGroupLifecycle(t *testing.T) {
 		"optional_order_code":  refused[0].Code,
 	})
 }
+
+// Notify nodes (0.9.0): the graph shape of a notify node and the notifies
+// pinned on the hops through it, which the service queues as chat posts.
+func TestCompatFlowNotify(t *testing.T) {
+	g := flow.Default()
+	g.Nodes = append(g.Nodes, flow.Node{Key: "alert", Type: flow.NodeNotify, Name: "Tell the team",
+		Notify: &activity.NotifyTarget{ChannelRef: activity.ChannelRef{Slot: "default"}, Text: "Review failed."}})
+	for i := range g.Edges {
+		if g.Edges[i].From == "review" && g.Edges[i].On == activity.OutcomeFailed {
+			g.Edges[i].To = "alert"
+		}
+	}
+	g.Edges = append(g.Edges, flow.Edge{From: "alert", To: "owner", On: activity.OutcomeDone})
+	r, issues := g.Resolve(nil)
+	require.Empty(t, issues)
+	require.NoError(t, r.Validate(flow.Options{}))
+	ref, ok := r.Ref("v1", "review", nil)
+	require.True(t, ok)
+	golden(t, "flow_notify", map[string]any{"graph": g, "graph_digest": g.Digest(), "failed_hop": ref.Hops[activity.OutcomeFailed]})
+}

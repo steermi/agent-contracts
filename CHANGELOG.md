@@ -5,6 +5,38 @@ All notable changes to this module are listed here. The format follows
 [semantic versioning](https://semver.org/) (0.x: minor versions may break the
 API).
 
+## 0.9.0
+
+Notify nodes: a flow can post to a chat channel (Slack, Teams) on its way
+from one step to the next. Additive: no existing graph, digest or wire
+shape changes. Release order: this module, then the service (the CLI does
+not use flows directly). New compat fixture: `flow_notify.json`.
+
+### Added
+
+- `flow.NodeNotify` (`notify`): a pass-through node like `status`. Its
+  `Node.Notify` (`activity.NotifyTarget`) names a channel slot (`slot`,
+  resolved by the host nearest-wins from the run's scope) or one channel
+  (`channel_id`, a UUID), plus the author's optional `text` (at most
+  `flow.MaxNotifyTextLength`, 500). It has one outcome, `done`; without a
+  done edge the hop stops at it.
+- `activity.ChannelRef` (`slot` or `channel_id`, `Validate`, `ValidSlot`):
+  the one chat channel reference; `NotifyTarget` embeds it and hosts use it
+  for their own channel references (routines).
+- `activity.FlowHop.Notifies` (`[]activity.FlowNotify`: the node's key and
+  its `NotifyTarget`): the notify nodes a hop passes, in order. Pinned like
+  `Statuses`; the host queues one chat post per entry when it applies the
+  hop.
+- `activity.FlowRef.Slug`: the host's flow slug, set at placement like
+  `Rule`/`Arm` and carried by successors on the same version
+  (`flow.Resolved.Ref`). Reporting only; omitted when empty, so stored runs
+  and digests are unchanged.
+- Validation: a notify node needs exactly one of a slot or a channel id;
+  `notify` on another node type and notify nodes in docs page flows are
+  refused. Notify nodes count as decision
+  nodes for cycle checks (like status and approval nodes) and edges into
+  them never start automatically.
+
 ## 0.8.0
 
 Parallel flow groups, the step context (`<flow_context>`, step results and

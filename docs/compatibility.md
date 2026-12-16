@@ -10,6 +10,7 @@ older CLI against a newer service. The rules below keep that safe.
 |---|---|
 | JSON field names of `Run`, `Command`, `OutputRef`, `Check`, `Decision` | `testdata/compat/wire.json` |
 | `Digest` / `Run.EvidenceDigest` output for the same input | `testdata/compat/wire.json` |
+| Notify nodes and `FlowHop.Notifies` (0.9.0) | `testdata/compat/flow_notify.json` |
 | Commands an API caller may send (`CommandType.Public`) | `testdata/compat/wire.json` |
 | Capability allowlist per runner and scope, for meetings, for docs page runs and for follow-up questions in a stopped run's session | `testdata/compat/capabilities.json` |
 | Runner scopes, locations and identity digest | `testdata/compat/definitions.json` |
