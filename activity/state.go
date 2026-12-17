@@ -53,6 +53,14 @@ const (
 	// spend or message limit is reached. Resumable once the limit is raised.
 	BlockerOrgBudget    Blocker = "org_budget"
 	BlockerMessageLimit Blocker = "message_limit"
+	// A cloud run whose model cannot run (0.10.0): its provider has no key,
+	// the organization's AI policy forbids it, or it cannot call tools.
+	// Resumable with ResumeCloud, which may name another model (Command.Model).
+	BlockerModelUnavailable Blocker = "model_unavailable"
+	// BlockerStepBudget: the run spent its flow step's budget
+	// (AgentSettings.MaxCost; 0.10.0). Not resumable (the run keeps its
+	// pinned step budget); Retry starts a run with a fresh one.
+	BlockerStepBudget Blocker = "step_budget"
 	// Loop stop reasons (FlowNext): the loop's budget is spent, its
 	// findings or revision stopped changing, or its review was inconclusive.
 	BlockerBudget             Blocker = "budget"
@@ -66,7 +74,7 @@ func (b Blocker) final() bool { return b == BlockerRepairLimit || b == BlockerIn
 // Resumable blockers are cleared by take_local/resume_cloud, not by confirm.
 func (b Blocker) Resumable() bool {
 	switch b {
-	case BlockerNeedsClarification, BlockerAwaitingResume, BlockerLocalDisconnected, BlockerExecutionUnavailable, BlockerOrgBudget, BlockerMessageLimit:
+	case BlockerNeedsClarification, BlockerAwaitingResume, BlockerLocalDisconnected, BlockerExecutionUnavailable, BlockerOrgBudget, BlockerMessageLimit, BlockerModelUnavailable:
 		return true
 	}
 	return false
@@ -388,8 +396,17 @@ type Run struct {
 	// BlockerDetail names the cause behind Blocker when the host knows it
 	// (set by Interrupt, cleared with the blocker).
 	BlockerDetail BlockerDetail `json:"blocker_detail,omitempty"`
-	CreatedAt     time.Time     `json:"created_at"`
-	UpdatedAt     time.Time     `json:"updated_at"`
+	// Model is the model a person chose for this run when resuming it from
+	// model_unavailable (ResumeCloud with Command.Model; 0.10.0). It wins
+	// over the step's and the scope's model for this run only: successors
+	// never inherit it. Empty = no choice.
+	Model string `json:"model,omitempty"`
+	// StartCost is the chain's cost when the run was created (its
+	// predecessor's Cost; 0.10.0): Cost - StartCost is what this run spent,
+	// which a flow step's budget (AgentSettings.MaxCost) bounds.
+	StartCost float64   `json:"start_cost,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 type Request struct {
 	Skill                *SkillRef `json:"skill,omitempty"`
@@ -471,6 +488,10 @@ type Command struct {
 	// Location: optional on Confirm of a suggestion (it runs there) and on
 	// Next (the successor runs there, Run.Successor). Owner only.
 	Location Location `json:"location,omitempty"`
+	// Model: optional on ResumeCloud of a run blocked by model_unavailable,
+	// the model the run uses from now on (Run.Model; a host model id the
+	// host checks can run). Refused on any other command or blocker.
+	Model string `json:"model,omitempty"`
 	// Internal payloads, never decoded from API bodies.
 	// Facts are the host's facts about the run for this command
 	// (HostFacts): step decisions, a resume and a findings submission
@@ -557,7 +578,7 @@ func NewRun(id, org, project, item string, a Actor, q Request, parent *Run) (Run
 	r.PredecessorID = parent.ID
 	r.Generation = parent.Generation
 	r.Round = parent.Round
-	r.Cost = parent.Cost
+	r.Cost, r.StartCost = parent.Cost, parent.Cost
 	if q.Runner == Findings {
 		r.CandidateAuthorID = parent.OwnerID
 		r.Outputs = slices.Clone(parent.Outputs)
@@ -798,6 +819,9 @@ func (r *Run) Apply(a Actor, c Command) error {
 // apply validates the payload and mutates the run; guard already admitted the
 // actor and state.
 func (r *Run) apply(a Actor, c Command) error {
+	if c.Model != "" && (c.Type != ResumeCloud || r.Blocker != BlockerModelUnavailable || !ValidModelID(c.Model)) {
+		return ErrValidation
+	}
 	if sessionCommands[c.Type] {
 		r.applySession(c)
 		return nil
@@ -834,6 +858,9 @@ func (r *Run) apply(a Actor, c Command) error {
 			return ErrValidation
 		}
 		r.ResumeNote = strings.TrimSpace(c.Reason)
+		if c.Model != "" {
+			r.Model = c.Model
+		}
 		r.Generation++
 		r.LaunchID = ""
 		r.State, r.Blocker = Ready, ""

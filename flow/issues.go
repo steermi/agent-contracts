@@ -37,6 +37,13 @@ const (
 	IssueGroupAndLoop          IssueCode = "group_and_loop"
 )
 
+// Step rules (0.10.0).
+const (
+	// IssueZoeInstructions: a Zoe action step (steermi:zoe) has no
+	// instructions.
+	IssueZoeInstructions IssueCode = "zoe_instructions"
+)
+
 // Issues lists every validation problem.
 type Issues []Issue
 

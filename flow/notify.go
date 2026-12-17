@@ -23,5 +23,7 @@ func validateNotify(n Node, doc bool, add func(code IssueCode, node, field, form
 		add("", n.Key, "notify", "%s", err)
 	case !utf8.ValidString(t.Text) || utf8.RuneCountInString(t.Text) > MaxNotifyTextLength:
 		add("", n.Key, "notify", "at most %d characters", MaxNotifyTextLength)
+	case !t.Include.Valid():
+		add("", n.Key, "notify", "include is empty or answer")
 	}
 }

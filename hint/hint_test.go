@@ -47,3 +47,40 @@ func TestFromRun(t *testing.T) {
 	assert.True(t, hint.FromRun(activity.Run{Runner: activity.Code}, hint.Low, &failed).Effort == hint.High)
 	assert.Equal(t, hint.Fast, hint.FromRun(activity.Run{Runner: activity.Answer}, hint.Low, nil).Tier)
 }
+
+func TestForStep(t *testing.T) {
+	// An explicit effort wins over the skill and turns escalation off.
+	h := hint.For(hint.Input{Runner: activity.Code, SkillEffort: hint.High, LoopIteration: 3,
+		Step: hint.Step{Settings: activity.AgentSettings{Model: "claude-haiku-5-5", Effort: activity.EffortLow}, ModelTier: activity.TierFast}})
+	assert.Equal(t, hint.Fast, h.Tier)
+	assert.Equal(t, hint.Low, h.Effort)
+	assert.Equal(t, "claude-haiku-5-5", h.Model)
+	assert.Equal(t, "the flow step asks for claude-haiku-5-5, low effort", h.Reason)
+
+	// A tier alone keeps escalation of the effort.
+	h = hint.For(hint.Input{Runner: activity.Code, LoopIteration: 2, Step: hint.Step{Settings: activity.AgentSettings{Tier: activity.TierFast}}})
+	assert.Equal(t, hint.Fast, h.Tier)
+	assert.Equal(t, hint.High, h.Effort)
+
+	// Catalog efforts clamp to the hint's three levels.
+	for e, want := range map[activity.Effort]hint.Effort{activity.EffortOff: hint.Low, activity.EffortMedium: hint.Medium, activity.EffortXHigh: hint.High, activity.EffortMax: hint.High} {
+		assert.Equal(t, want, hint.For(hint.Input{Runner: activity.Answer, Step: hint.Step{Settings: activity.AgentSettings{Effort: e}}}).Effort, e)
+	}
+
+	// No settings: the rules alone.
+	assert.Equal(t, hint.For(hint.Input{Runner: activity.Findings}), hint.For(hint.Input{Runner: activity.Findings, Step: hint.Step{}}))
+}
+
+func TestStepModelTierIsTheModelsClass(t *testing.T) {
+	// A step naming a model passes that model's class: the hint's tier
+	// follows it, while the settings themselves stay valid (no tier).
+	step := hint.Step{Settings: activity.AgentSettings{Model: "claude-opus-5-5"}, ModelTier: hint.Deep}
+	assert.NoError(t, step.Settings.Validate())
+	h := hint.For(hint.Input{Runner: activity.Answer, SkillEffort: hint.Low, Step: step})
+	assert.Equal(t, hint.Deep, h.Tier)
+	assert.Equal(t, "claude-opus-5-5", h.Model)
+
+	// An unknown class keeps the rules' tier.
+	h = hint.For(hint.Input{Runner: activity.Answer, SkillEffort: hint.Low, Step: hint.Step{Settings: activity.AgentSettings{Model: "x-1"}}})
+	assert.Equal(t, hint.Fast, h.Tier)
+}

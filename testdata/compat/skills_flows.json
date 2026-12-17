@@ -12,7 +12,8 @@
     "steermi:retro": "2870dd50ffc331ad5e787163b7df7ac075591c463f0e3323beb042770e801e35",
     "steermi:review": "3a8fc8af2affc6358776a8408f6517ecc772a367ba4187c703043694744b0d92",
     "steermi:sprint-planning": "9afadde50d893347b2407b6ec310267c4c397e24fce29dfe87191839231d68c6",
-    "steermi:work-planning": "0f364b3e0d7b75c6afe51b1a6611ad7df4ce87dc9da11b4c6b6e89d8482bcfd5"
+    "steermi:work-planning": "0f364b3e0d7b75c6afe51b1a6611ad7df4ce87dc9da11b4c6b6e89d8482bcfd5",
+    "steermi:zoe": "52428f6b1745446f9cddc56266f227821f22758b4252e2826bf804282505f01b"
   },
   "builtin_results": {
     "steermi:build": {
@@ -109,9 +110,20 @@
       "starts_from": [
         "project"
       ]
+    },
+    "steermi:zoe": {
+      "result": "answer",
+      "runner": "answer",
+      "starts_from": [
+        "organization",
+        "workspace",
+        "team",
+        "project",
+        "work_item"
+      ]
     }
   },
-  "builtin_version": "0.11.0",
+  "builtin_version": "0.12.0",
   "default_flow": {
     "start": "plan",
     "nodes": [

@@ -27,7 +27,11 @@ import (
 
 // Version identifies the built-in skill content. Bump it with every content
 // change and add a Changelog line.
-const Version = "0.11.0"
+const Version = "0.12.0"
+
+// ZoeID is the Zoe action built-in: a flow step whose only task is the
+// step's instructions (flow.Node.Agent; 0.12.0).
+const ZoeID = Prefix + "zoe"
 
 // Prefix marks built-in skill identities ("steermi:plan", the plugin:skill
 // form of Claude Code; URL-safe, so built-ins share the skill routes).
@@ -35,6 +39,7 @@ const Prefix = "steermi:"
 
 // Changelog lists what changed per version, newest first.
 var Changelog = []Change{
+	{Version: "0.12.0", Note: "Zoe action (steermi:zoe): a flow step that does the one task its author wrote in the step's instructions (activity.AgentSettings.Instructions), on the answer runner, and hands back its result as the summary. Required like Plan, Build and Review."},
 	{Version: "0.11.0", Note: "Docs reconcile asks a person to decide (decide findings) when pages contradict and nothing settles which is right, and writes its summary for the page owner without run mechanics. Docs reconcile is told the shapes the contract refuses (a decide finding without both quotes, or without a rule target or a page target other than its own page) and that a patch outside page edits is dropped. Docs fix applies exactly the findings its host hands it for its page (activity.Run.FindingsFor), reads which side the page is from the finding's target and the answer from resolution only, and fixes a page whose check ran on another page (the finding's target)."},
 	{Version: "0.10.4", Note: "Build writes branches, commits and merge requests in its report and comments as markdown links with the web_url its git tools return, never an invented URL."},
 	{Version: "0.10.3", Note: "Docs reconcile and Docs fix write what people read (finding descriptions, rationales, summaries) in plain language and never name actions, tools, commands or field names there."},
@@ -58,11 +63,11 @@ type Change struct {
 	Note    string `json:"note"`
 }
 
-//go:embed plan build review refinement sprint-planning retro org-design project-discovery project-documentation work-planning initiative-planning docs-reconcile docs-fix
+//go:embed plan build review zoe refinement sprint-planning retro org-design project-discovery project-documentation work-planning initiative-planning docs-reconcile docs-fix
 var files embed.FS
 
 // slugs lists every built-in in display order; delivery skills first.
-var slugs = []string{"plan", "build", "review", "refinement", "sprint-planning", "retro", "org-design", "project-discovery", "project-documentation", "work-planning", "initiative-planning", "docs-reconcile", "docs-fix"}
+var slugs = []string{"plan", "build", "review", "zoe", "refinement", "sprint-planning", "retro", "org-design", "project-discovery", "project-documentation", "work-planning", "initiative-planning", "docs-reconcile", "docs-fix"}
 
 // skills holds every built-in, loaded once from the embedded files.
 var skills = sync.OnceValue(func() map[string]skill.Skill {
@@ -131,10 +136,11 @@ func RunnerOf(id string) (activity.Runner, bool) {
 }
 
 // Required reports whether a built-in can never be turned off: the delivery
-// skill of each runner (Plan, Build, Review), which every flow falls back to.
+// skill of each runner (Plan, Build, Review), which every flow falls back to,
+// and the Zoe action, which flows use as a plain AI step.
 func Required(id string) bool {
 	r, ok := RunnerOf(id)
-	return ok && ID(r) == id
+	return ok && (ID(r) == id || id == ZoeID)
 }
 
 // For returns the built-in delivery skill of a runner.
@@ -144,8 +150,7 @@ func For(r activity.Runner) (skill.Skill, bool) { return Get(ID(r)) }
 func Runners() []activity.Runner {
 	var out []activity.Runner
 	for _, id := range IDs() {
-		if Required(id) {
-			r, _ := RunnerOf(id)
+		if r, ok := RunnerOf(id); ok && ID(r) == id {
 			out = append(out, r)
 		}
 	}

@@ -1,0 +1,213 @@
+{
+  "graph": {
+    "start": "plan",
+    "nodes": [
+      {
+        "key": "plan",
+        "type": "agent",
+        "name": "Plan",
+        "skill": "steermi:plan",
+        "requires": {}
+      },
+      {
+        "key": "quality",
+        "type": "loop",
+        "name": "Build and review",
+        "requires": {},
+        "body": [
+          "build",
+          "review"
+        ],
+        "loop": {
+          "max_iterations": 3,
+          "stop_below": "high",
+          "stall_rounds": 2,
+          "stall_match": "location",
+          "advance": "auto"
+        }
+      },
+      {
+        "key": "build",
+        "type": "agent",
+        "name": "Build",
+        "skill": "steermi:build",
+        "requires": {},
+        "triggers": [
+          {
+            "from_status": "todo",
+            "to_status": "in_progress",
+            "item_type": "*",
+            "mode": "ask"
+          }
+        ],
+        "agent": {
+          "model": "claude-opus-5-5",
+          "effort": "high",
+          "max_cost": 8,
+          "instructions": "Keep the change small."
+        }
+      },
+      {
+        "key": "review",
+        "type": "agent",
+        "name": "Review",
+        "skill": "steermi:review",
+        "requires": {},
+        "location": "cloud",
+        "triggers": [
+          {
+            "from_status": "in_progress",
+            "to_status": "in_review",
+            "item_type": "*",
+            "mode": "ask"
+          }
+        ],
+        "agent": {
+          "tier": "standard",
+          "effort": "high"
+        }
+      },
+      {
+        "key": "in_review",
+        "type": "status",
+        "name": "In review",
+        "requires": {},
+        "status": {
+          "category": "in_review"
+        }
+      },
+      {
+        "key": "owner",
+        "type": "approval",
+        "name": "Needs a decision",
+        "requires": {}
+      },
+      {
+        "key": "end",
+        "type": "end",
+        "name": "End",
+        "requires": {}
+      },
+      {
+        "key": "summary",
+        "type": "agent",
+        "name": "Summarize for the team",
+        "skill": "steermi:zoe",
+        "requires": {},
+        "location": "cloud",
+        "agent": {
+          "tier": "fast",
+          "effort": "low",
+          "instructions": "Summarize what was delivered for the team in five bullet points."
+        }
+      },
+      {
+        "key": "post",
+        "type": "notify",
+        "requires": {},
+        "notify": {
+          "slot": "default",
+          "include": "answer"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "plan",
+        "to": "quality",
+        "on": "done",
+        "start": "ask"
+      },
+      {
+        "from": "build",
+        "to": "review",
+        "on": "done"
+      },
+      {
+        "from": "review",
+        "to": "build",
+        "on": "changes_requested"
+      },
+      {
+        "from": "review",
+        "to": "in_review",
+        "on": "approved"
+      },
+      {
+        "from": "review",
+        "to": "owner",
+        "on": "failed"
+      },
+      {
+        "from": "quality",
+        "to": "owner",
+        "on": "exhausted"
+      },
+      {
+        "from": "in_review",
+        "to": "summary",
+        "on": "done"
+      },
+      {
+        "from": "summary",
+        "to": "post",
+        "on": "done"
+      },
+      {
+        "from": "post",
+        "to": "end",
+        "on": "done"
+      }
+    ]
+  },
+  "graph_digest": "f3843e2392cafe255a13b47998bf30d76c54a7a5ac918503c65f3df004ec5e26",
+  "resume": {
+    "command": "resume_cloud",
+    "command_key": "",
+    "expected_version": 0,
+    "model": "gpt-6-astra"
+  },
+  "run": {
+    "subject": {
+      "kind": "",
+      "id": "",
+      "scope_type": "",
+      "scope_id": ""
+    },
+    "id": "",
+    "project_id": "",
+    "work_item_id": "",
+    "runner": "answer",
+    "state": "",
+    "version": 0,
+    "generation": 0,
+    "input_digest": "",
+    "owner_id": "",
+    "execution_location": "",
+    "origin": "",
+    "root_id": "",
+    "round": 0,
+    "cost": 0,
+    "output_contract": "",
+    "policy": {
+      "require_acceptance": false,
+      "quorum": 0,
+      "max_repair_rounds": 0,
+      "max_cost": 0
+    },
+    "blocker": "model_unavailable",
+    "model": "gpt-6-astra",
+    "created_at": "0001-01-01T00:00:00Z",
+    "updated_at": "0001-01-01T00:00:00Z"
+  },
+  "summary_done_hop": {
+    "notifies": [
+      {
+        "node": "post",
+        "slot": "default",
+        "include": "answer"
+      }
+    ],
+    "stop": "end"
+  }
+}

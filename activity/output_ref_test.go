@@ -43,3 +43,9 @@ func TestOutputRefNormalize(t *testing.T) {
 		})
 	}
 }
+
+func TestReadsRestricted(t *testing.T) {
+	assert.False(t, ReadsRestricted(nil))
+	assert.False(t, ReadsRestricted([]OutputRef{{Kind: RefDocs}}))
+	assert.True(t, ReadsRestricted([]OutputRef{{Kind: RefDocs}, {Kind: RefWorkItem, Restricted: true}}))
+}

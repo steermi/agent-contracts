@@ -140,6 +140,10 @@ type Node struct {
 	// Context (agent steps): how much upstream context the step receives
 	// (nil = its runner's defaults, activity.DefaultContextSettings).
 	Context *activity.ContextSettings `json:"context,omitempty"`
+	// Agent (agent steps): the step's model, effort, budget and extra
+	// instructions (zero = the host's defaults; 0.10.0). A step on the
+	// steermi:zoe built-in (a Zoe action) requires instructions.
+	Agent activity.AgentSettings `json:"agent,omitzero"`
 	// Status: the status set on arrival.
 	Status *activity.StatusTarget `json:"status,omitempty"`
 	// Notify (notify nodes): the chat channel posted to on arrival (a slot
@@ -222,7 +226,8 @@ func (g Graph) normalized() Graph {
 			n.Note != strings.TrimSpace(n.Note) || n.Approver == activity.ApproverOwner ||
 			n.Group != nil && (*n.Group == activity.GroupPolicy{} || n.Group.Rerun == activity.GroupRerunAll) ||
 			n.When != nil && *n.When == activity.When{Kind: activity.WhenDone} ||
-			n.Context != nil && *n.Context == activity.ContextSettings{}
+			n.Context != nil && *n.Context == activity.ContextSettings{} ||
+			n.Agent != n.Agent.Normalized()
 	}) {
 		return g
 	}
@@ -256,6 +261,7 @@ func (g Graph) normalized() Graph {
 		if n.Context != nil && *n.Context == (activity.ContextSettings{}) {
 			g.Nodes[i].Context = nil
 		}
+		g.Nodes[i].Agent = n.Agent.Normalized()
 	}
 	return g
 }
@@ -412,6 +418,7 @@ func (g Resolved) Validate(opt Options) error {
 				add("", n.Key, "context", "inputs is full or summary, path summary or none, siblings on or off")
 			}
 		}
+		validateAgentSettings(n, add)
 		if n.Type != NodeStatus && n.Status != nil {
 			add("", n.Key, "status", "only status nodes set a status")
 		}
@@ -526,6 +533,8 @@ func (g Resolved) Validate(opt Options) error {
 				add("", p.Key, "required", "the inherited flow requires node %q", p.Key)
 			case n.Type != p.Type || n.Skill != p.Skill:
 				add("", p.Key, "required", "a required node keeps its type and skill")
+			case n.Agent.Normalized() != p.Agent.Normalized():
+				add("", p.Key, "required", "a required node keeps its model settings")
 			case !n.Required:
 				add("", p.Key, "required", "a required node stays required")
 			case (p.Type == NodeLoop || p.Type == NodeGroup) && !slices.Equal(n.Body, p.Body):

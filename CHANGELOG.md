@@ -5,6 +5,54 @@ All notable changes to this module are listed here. The format follows
 [semantic versioning](https://semver.org/) (0.x: minor versions may break the
 API).
 
+## 0.10.0
+
+Flow step settings, the Zoe action and notify posts that carry a step's
+answer. Additive on the wire and in digests (graphs without the new fields
+keep theirs). Breaking in Go: `hint.Tier` is now an alias of
+`activity.ModelTier`, whose `Valid` accepts `""` (no tier), so callers that
+reject an empty tier check it themselves; `builtin.Required` also holds for
+the new `steermi:zoe`. Release order: this module, then the service, then the
+CLI (it reads `hint.Hint.Model` when present; older CLIs ignore it). New
+compat fixture: `flow_agent.json`.
+
+### Added
+
+- `activity.AgentSettings` (`model` | `tier`, `effort`, `max_cost`,
+  `instructions`) with `ModelTier` (`fast`, `standard`, `deep`), `Effort`
+  (`off` … `max`, the hosts' catalog words), `ValidModelID` and the limits
+  `MaxStepInstructions` (4000), `MaxStepCost` (1000 USD),
+  `MaxModelIDBytes`. `flow.Node.Agent` carries it on agent steps and group
+  members: a model or a tier (not both), an exact effort (it replaces the
+  skill's declared effort and loop escalation), a per-run budget and extra
+  instructions. It is a value (`omitzero`): empty settings are the zero
+  value and stay off the wire; instructions are trimmed. A required node
+  keeps its settings in narrower scopes.
+- Built-in `steermi:zoe` (Zoe action, answer runner, required; built-in
+  content 0.12.0): a step whose only task is its instructions. Validation
+  issue `flow.IssueZoeInstructions` when they are missing. `builtin.ZoeID`.
+- `activity.BlockerModelUnavailable` (resumable): a cloud run whose model
+  cannot run. `Command.Model` on `ResumeCloud` (only from that blocker)
+  sets `Run.Model`, the model the run uses from then on; successors never
+  inherit it.
+- `activity.Run.StartCost` (the chain's cost when the run was created,
+  set by `NewRun`) and `activity.BlockerStepBudget`: a step budget bounds
+  `Cost - StartCost`, never the chain's cost.
+- `activity.NotifyTarget.Include` (`NotifyIncludeAnswer`): the post adds
+  the summary of the run that reached the notify node.
+- `hint.Step` (`Settings`, and `ModelTier`: the host's class of the step's
+  model), `hint.Input.Step`, `hint.FromStep` and `hint.Hint.Model`: a
+  step's tier (or its model's), model and effort (clamped to low..high) win
+  over the hint rules; an explicit effort turns escalation off.
+- `activity.ReadsRestricted(refs)`: whether a run's inputs read a
+  restricted source, the one rule hosts use to keep such runs from writing
+  or posting anywhere more widely readable.
+
+### Changed
+
+- `hint.Tier` is `activity.ModelTier` (one tier vocabulary); `hint.Fast`,
+  `hint.Standard` and `hint.Deep` are its constants.
+
 ## 0.9.0
 
 Notify nodes: a flow can post to a chat channel (Slack, Teams) on its way

@@ -220,6 +220,39 @@ func TestActivityOrgLimitBlockersResumeInCloud(t *testing.T) {
 	}
 }
 
+func TestSuccessorStartsAtItsParentsCost(t *testing.T) {
+	owner := Actor{UserID: "developer", Role: "member"}
+	parent := Run{ID: "p", RootID: "p", Cost: 4.5, Runner: Answer}
+	r, err := NewRun("run", "org", "project", "item", owner, Request{Runner: Answer, Location: "cloud", InputDigest: "input", CommandKey: "k"}, &parent)
+	require.NoError(t, err)
+	require.Equal(t, 4.5, r.Cost)
+	require.Equal(t, 4.5, r.StartCost, "the step budget counts only what this run spends")
+}
+
+func TestModelUnavailableResumesOnAnotherModel(t *testing.T) {
+	owner := Actor{UserID: "developer", Role: "member"}
+	blocked := func(b Blocker) Run {
+		r, err := NewRun("run", "org", "project", "item", owner, Request{Runner: Code, Location: "cloud", InputDigest: "input", CommandKey: "click"}, nil)
+		require.NoError(t, err)
+		require.NoError(t, r.Apply(owner, Command{Type: Confirm, ExpectedVersion: r.Version}))
+		require.NoError(t, r.Apply(Actor{Purpose: PurposeCoordinator}, Command{Type: Interrupt, Blocker: b, ExpectedVersion: r.Version}))
+		return r
+	}
+	r := blocked(BlockerModelUnavailable)
+	require.True(t, BlockerModelUnavailable.Resumable())
+	require.Contains(t, r.AllowedCommands(owner, HostFacts{}), ResumeCloud)
+	require.ErrorIs(t, r.Apply(owner, Command{Type: ResumeCloud, Model: "Not A Model", ExpectedVersion: r.Version}), ErrValidation)
+	require.NoError(t, r.Apply(owner, Command{Type: ResumeCloud, Model: "gpt-6-astra", ExpectedVersion: r.Version}))
+	require.Equal(t, Ready, r.State)
+	require.Empty(t, r.Blocker)
+	require.Equal(t, "gpt-6-astra", r.Model)
+
+	// Only a model_unavailable resume names a model.
+	other := blocked(BlockerOrgBudget)
+	require.ErrorIs(t, other.Apply(owner, Command{Type: ResumeCloud, Model: "gpt-6-astra", ExpectedVersion: other.Version}), ErrValidation)
+	require.ErrorIs(t, other.Apply(owner, Command{Type: Cancel, Model: "gpt-6-astra", ExpectedVersion: other.Version}), ErrValidation)
+}
+
 func TestActorForBindsRunnerAndSkillSlug(t *testing.T) {
 	base := Actor{OrgID: "o", UserID: "u", Role: "member", Runner: Code, SkillSlug: "old"}
 	if got := base.For(Findings, &SkillRef{Slug: "steermi:review"}); got.Runner != Findings || got.SkillSlug != "steermi:review" || got.UserID != "u" {

@@ -63,7 +63,20 @@ type StatusTarget struct {
 type NotifyTarget struct {
 	ChannelRef
 	Text string `json:"text,omitempty"`
+	// Include adds the result of the run that reached the node to the post
+	// (0.10.0): NotifyIncludeAnswer = its summary (an answer step's, such
+	// as a Zoe action that summarizes). Empty = the text and outcome only.
+	Include NotifyInclude `json:"include,omitempty"`
 }
+
+// NotifyInclude is what a notify post adds from the run that reached it.
+type NotifyInclude string
+
+// NotifyIncludeAnswer posts the run's summary under the text.
+const NotifyIncludeAnswer NotifyInclude = "answer"
+
+// Valid reports whether i is empty or known.
+func (i NotifyInclude) Valid() bool { return i == "" || i == NotifyIncludeAnswer }
 
 // FlowNotify is a notify node a hop passed: the node's key and its target.
 type FlowNotify struct {

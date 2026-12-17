@@ -127,3 +127,10 @@ func (o OutputRef) problem() *OutputRefError {
 	}
 	return nil
 }
+
+// ReadsRestricted reports whether any of refs reads a restricted source (a
+// restricted workspace, team or docs area: OutputRef.Restricted; 0.10.0).
+// A run that did may not write or post anywhere more widely readable.
+func ReadsRestricted(refs []OutputRef) bool {
+	return slices.ContainsFunc(refs, func(o OutputRef) bool { return o.Restricted })
+}

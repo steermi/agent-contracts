@@ -60,7 +60,7 @@ func TestDuplicateName(t *testing.T) {
 }
 
 func TestEveryBuiltinIsValid(t *testing.T) {
-	require.Len(t, builtin.IDs(), 13)
+	require.Len(t, builtin.IDs(), 14)
 	for _, id := range builtin.IDs() {
 		s, ok := builtin.Get(id)
 		require.True(t, ok, id)
@@ -73,8 +73,8 @@ func TestEveryBuiltinIsValid(t *testing.T) {
 		if s.Result().Workspace() {
 			assert.Equal(t, id, got, "one built-in per workspace")
 		}
-		delivery := slices.Contains([]string{"steermi:plan", "steermi:build", "steermi:review"}, id)
-		assert.Equal(t, delivery, builtin.Required(id), "only the runner built-ins are required")
+		required := slices.Contains([]string{"steermi:plan", "steermi:build", "steermi:review", builtin.ZoeID}, id)
+		assert.Equal(t, required, builtin.Required(id), "only the runner built-ins and the Zoe action are required")
 		assert.NotNil(t, builtin.RefOf(id))
 	}
 	assert.False(t, builtin.Known("steermi:deploy"))
@@ -103,6 +103,13 @@ func TestRefinementInputsSchema(t *testing.T) {
 
 	_, err = schema.Validate([]byte(`{"pool":"everything"}`))
 	assert.Error(t, err, "pool is a closed enum")
+}
+
+func TestZoeActionIsAnAnswerStep(t *testing.T) {
+	r, ok := builtin.RunnerOf(builtin.ZoeID)
+	require.True(t, ok, "the Zoe action runs as a flow step")
+	assert.Equal(t, activity.Answer, r)
+	assert.Equal(t, "steermi:plan", builtin.ID(activity.Answer), "Plan stays the answer runner's delivery built-in")
 }
 
 func TestRunnersListEachRunnerOnce(t *testing.T) {

@@ -1073,3 +1073,35 @@ func TestCompatFlowNotify(t *testing.T) {
 	require.True(t, ok)
 	golden(t, "flow_notify", map[string]any{"graph": g, "graph_digest": g.Digest(), "failed_hop": ref.Hops[activity.OutcomeFailed]})
 }
+
+func TestCompatFlowAgent(t *testing.T) {
+	g := flow.Default()
+	for i := range g.Nodes {
+		switch g.Nodes[i].Key {
+		case "build":
+			g.Nodes[i].Agent = activity.AgentSettings{Model: "claude-opus-5-5", Effort: activity.EffortHigh, MaxCost: 8, Instructions: "Keep the change small."}
+		case "review":
+			g.Nodes[i].Agent = activity.AgentSettings{Tier: activity.TierStandard, Effort: activity.EffortHigh}
+		}
+	}
+	g.Nodes = append(g.Nodes,
+		flow.Node{Key: "summary", Type: flow.NodeAgent, Name: "Summarize for the team", Skill: builtin.ZoeID, Location: activity.RuleCloud,
+			Agent: activity.AgentSettings{Tier: activity.TierFast, Effort: activity.EffortLow, Instructions: "Summarize what was delivered for the team in five bullet points."}},
+		flow.Node{Key: "post", Type: flow.NodeNotify, Notify: &activity.NotifyTarget{ChannelRef: activity.ChannelRef{Slot: "default"}, Include: activity.NotifyIncludeAnswer}})
+	for i := range g.Edges {
+		if g.Edges[i].From == "in_review" && g.Edges[i].On == activity.OutcomeDone {
+			g.Edges[i].To, g.Edges[i].Start = "summary", ""
+		}
+	}
+	g.Edges = append(g.Edges,
+		flow.Edge{From: "summary", To: "post", On: activity.OutcomeDone},
+		flow.Edge{From: "post", To: "end", On: activity.OutcomeDone})
+	r, issues := g.Resolve(nil)
+	require.Empty(t, issues)
+	require.NoError(t, r.Validate(flow.Options{}))
+	ref, ok := r.Ref("v1", "summary", nil)
+	require.True(t, ok)
+	run := activity.Run{Runner: activity.Answer, Model: "gpt-6-astra", Blocker: activity.BlockerModelUnavailable}
+	golden(t, "flow_agent", map[string]any{"graph": g, "graph_digest": g.Digest(), "summary_done_hop": ref.Hops[activity.OutcomeDone], "run": run,
+		"resume": activity.Command{Type: activity.ResumeCloud, Model: "gpt-6-astra"}})
+}
