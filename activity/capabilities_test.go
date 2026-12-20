@@ -18,3 +18,14 @@ func TestPersonChatDocsToolsArePersonChatOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessToolsOnlyInPersonChat(t *testing.T) {
+	for _, tool := range []string{CheckHarnessTool, ProposeHarnessTool} {
+		assert.True(t, CapabilitiesFor("", "project").Allows(tool), tool)
+		assert.True(t, CapabilitiesFor("", "team").Allows(tool), tool)
+		for _, r := range []Runner{Answer, Code, Findings} {
+			assert.False(t, CapabilitiesFor(r, "project").Allows(tool), tool, r)
+		}
+		assert.False(t, CapabilitiesForMeeting().Allows(tool), tool)
+	}
+}

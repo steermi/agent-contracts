@@ -545,6 +545,7 @@
     "conversation": {
       "organization": [
         "ask_questions",
+        "check_harness",
         "create_comment",
         "create_doc_area",
         "create_doc_page",
@@ -585,6 +586,7 @@
         "organization_structure_snapshot",
         "plan_sprint",
         "propose_cycle_plan",
+        "propose_harness",
         "propose_routine",
         "propose_routine_change",
         "read_file",
@@ -604,6 +606,7 @@
       ],
       "project": [
         "ask_questions",
+        "check_harness",
         "create_comment",
         "create_doc_area",
         "create_doc_page",
@@ -644,6 +647,7 @@
         "organization_structure_snapshot",
         "plan_sprint",
         "propose_cycle_plan",
+        "propose_harness",
         "propose_routine",
         "propose_routine_change",
         "read_file",
@@ -663,6 +667,7 @@
       ],
       "team": [
         "ask_questions",
+        "check_harness",
         "create_comment",
         "create_doc_area",
         "create_doc_page",
@@ -703,6 +708,7 @@
         "organization_structure_snapshot",
         "plan_sprint",
         "propose_cycle_plan",
+        "propose_harness",
         "propose_routine",
         "propose_routine_change",
         "read_file",
@@ -722,6 +728,7 @@
       ],
       "workspace": [
         "ask_questions",
+        "check_harness",
         "create_comment",
         "create_doc_area",
         "create_doc_page",
@@ -762,6 +769,7 @@
         "organization_structure_snapshot",
         "plan_sprint",
         "propose_cycle_plan",
+        "propose_harness",
         "propose_routine",
         "propose_routine_change",
         "read_file",

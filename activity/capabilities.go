@@ -11,6 +11,15 @@ func (s CapabilitySet) Allows(tool string) bool { return s[tool] }
 // they write never carries text from pages their readers cannot read.
 var personChatDocsTools = []string{"docs_map", "find_doc_claims", "find_doc_passages"}
 
+// CheckHarnessTool checks a flow bundle (a flow plus the new skills it
+// needs) at the chat's scope without filing anything; ProposeHarnessTool
+// files a bundle for approval. Only the person's own chat has them: runs and
+// meetings never author flows.
+const (
+	CheckHarnessTool   = "check_harness"
+	ProposeHarnessTool = "propose_harness"
+)
+
 func CapabilitiesFor(runner Runner, scope string) CapabilitySet {
 	s := CapabilitySet{}
 	if !AppliesTo(runner, scope) {
@@ -43,6 +52,8 @@ func CapabilitiesFor(runner Runner, scope string) CapabilitySet {
 		// Initiatives span teams: only the person's own chat reads them;
 		// delegated run credentials stay inside their run's scope.
 		s["get_initiative"] = true
+		s[CheckHarnessTool] = true
+		s[ProposeHarnessTool] = true
 		for _, name := range personChatDocsTools {
 			s[name] = true
 		}

@@ -5,6 +5,12 @@ All notable changes to this module are listed here. The format follows
 [semantic versioning](https://semver.org/) (0.x: minor versions may break the
 API).
 
+## 0.11.0
+
+Add `check_harness` (`activity.CheckHarnessTool`) and `propose_harness`
+(`activity.ProposeHarnessTool`) to the person's own chat capabilities.
+Additive; runs, follow-ups and meetings do not get them.
+
 ## 0.10.0
 
 Flow step settings, the Zoe action and notify posts that carry a step's
